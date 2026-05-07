@@ -223,9 +223,104 @@ CREATE TABLE IF NOT EXISTS document_blobs (
     PRIMARY KEY (sheet_name, record_id)
 );
 
+CREATE TABLE IF NOT EXISTS app_change_log (
+    id BIGSERIAL PRIMARY KEY,
+    table_name TEXT NOT NULL,
+    record_key TEXT,
+    action TEXT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_change_log_id ON app_change_log (id);
+CREATE INDEX IF NOT EXISTS idx_app_change_log_changed_at ON app_change_log (changed_at);
+
+CREATE OR REPLACE FUNCTION log_app_table_change()
+RETURNS trigger AS $$
+DECLARE
+    changed_key TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        changed_key := to_jsonb(OLD) ->> TG_ARGV[0];
+    ELSE
+        changed_key := to_jsonb(NEW) ->> TG_ARGV[0];
+    END IF;
+
+    INSERT INTO app_change_log (table_name, record_key, action)
+    VALUES (TG_TABLE_NAME, changed_key, lower(TG_OP));
+
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_app_change_log_parts ON parts;
+CREATE TRIGGER trg_app_change_log_parts AFTER INSERT OR UPDATE OR DELETE ON parts
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('part_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_modules ON modules;
+CREATE TRIGGER trg_app_change_log_modules AFTER INSERT OR UPDATE OR DELETE ON modules
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('module_code');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_tasks ON tasks;
+CREATE TRIGGER trg_app_change_log_tasks AFTER INSERT OR UPDATE OR DELETE ON tasks
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('task_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_components ON components;
+CREATE TRIGGER trg_app_change_log_components AFTER INSERT OR UPDATE OR DELETE ON components
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('component_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_documents ON documents;
+CREATE TRIGGER trg_app_change_log_documents AFTER INSERT OR UPDATE OR DELETE ON documents
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('doc_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_products ON products;
+CREATE TRIGGER trg_app_change_log_products AFTER INSERT OR UPDATE OR DELETE ON products
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('product_code');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_product_modules ON product_modules;
+CREATE TRIGGER trg_app_change_log_product_modules AFTER INSERT OR UPDATE OR DELETE ON product_modules
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('link_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_product_documents ON product_documents;
+CREATE TRIGGER trg_app_change_log_product_documents AFTER INSERT OR UPDATE OR DELETE ON product_documents
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('prod_doc_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_projects ON projects;
+CREATE TRIGGER trg_app_change_log_projects AFTER INSERT OR UPDATE OR DELETE ON projects
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('project_code');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_project_modules ON project_modules;
+CREATE TRIGGER trg_app_change_log_project_modules AFTER INSERT OR UPDATE OR DELETE ON project_modules
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('link_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_project_tasks ON project_tasks;
+CREATE TRIGGER trg_app_change_log_project_tasks AFTER INSERT OR UPDATE OR DELETE ON project_tasks
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('project_task_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_project_documents ON project_documents;
+CREATE TRIGGER trg_app_change_log_project_documents AFTER INSERT OR UPDATE OR DELETE ON project_documents
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('project_doc_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_workorders ON workorders;
+CREATE TRIGGER trg_app_change_log_workorders AFTER INSERT OR UPDATE OR DELETE ON workorders
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('workorder_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_completed_jobs ON completed_jobs;
+CREATE TRIGGER trg_app_change_log_completed_jobs AFTER INSERT OR UPDATE OR DELETE ON completed_jobs
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('snapshot_id');
+
+DROP TRIGGER IF EXISTS trg_app_change_log_completed_job_lines ON completed_job_lines;
+CREATE TRIGGER trg_app_change_log_completed_job_lines AFTER INSERT OR UPDATE OR DELETE ON completed_job_lines
+FOR EACH ROW EXECUTE FUNCTION log_app_table_change('snapshot_line_id');
+
 CREATE INDEX IF NOT EXISTS idx_tasks_owner_code ON tasks (owner_code);
+CREATE INDEX IF NOT EXISTS idx_tasks_owner_type_code ON tasks (owner_type, owner_code);
 CREATE INDEX IF NOT EXISTS idx_components_owner_code ON components (owner_code);
+CREATE INDEX IF NOT EXISTS idx_components_owner_type_code ON components (owner_type, owner_code);
 CREATE INDEX IF NOT EXISTS idx_documents_owner_code ON documents (owner_code);
+CREATE INDEX IF NOT EXISTS idx_documents_owner_type_code ON documents (owner_type, owner_code);
 CREATE INDEX IF NOT EXISTS idx_product_modules_product_code ON product_modules (product_code);
 CREATE INDEX IF NOT EXISTS idx_product_modules_module_code ON product_modules (module_code);
 CREATE INDEX IF NOT EXISTS idx_product_documents_product_code ON product_documents (product_code);
@@ -236,6 +331,7 @@ CREATE INDEX IF NOT EXISTS idx_project_tasks_project_code ON project_tasks (proj
 CREATE INDEX IF NOT EXISTS idx_project_tasks_module_code ON project_tasks (module_code);
 CREATE INDEX IF NOT EXISTS idx_project_documents_project_code ON project_documents (project_code);
 CREATE INDEX IF NOT EXISTS idx_workorders_owner_code ON workorders (owner_code);
+CREATE INDEX IF NOT EXISTS idx_workorders_owner_type_code ON workorders (owner_type, owner_code);
 CREATE INDEX IF NOT EXISTS idx_completed_jobs_project_code ON completed_jobs (project_code);
 CREATE INDEX IF NOT EXISTS idx_completed_job_lines_snapshot_id ON completed_job_lines (snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_document_blobs_sheet_name ON document_blobs (sheet_name);

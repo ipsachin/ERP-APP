@@ -462,9 +462,9 @@ class ModuleService(BaseService):
         return self.repo.delete_row_by_key_name(AppConfig.SHEET_TASKS, "TaskID", task_id)
 
     def get_module_tasks(self, module_code: str) -> List[TaskRecord]:
-        rows = self.repo.filter_dicts(
+        rows = self.repo.list_dicts(
             AppConfig.SHEET_TASKS,
-            lambda r: norm_text(r.get("OwnerType")) == "MODULE" and norm_text(r.get("OwnerCode")) == norm_text(module_code)
+            filters={"OwnerType": "MODULE", "OwnerCode": module_code},
         )
         output: List[TaskRecord] = []
         for r in rows:
@@ -531,9 +531,9 @@ class ModuleService(BaseService):
         return self.repo.delete_row_by_key_name(AppConfig.SHEET_COMPONENTS, "ComponentID", component_id)
 
     def get_module_components(self, module_code: str) -> List[ComponentRecord]:
-        rows = self.repo.filter_dicts(
+        rows = self.repo.list_dicts(
             AppConfig.SHEET_COMPONENTS,
-            lambda r: norm_text(r.get("OwnerType")) == "MODULE" and norm_text(r.get("OwnerCode")) == norm_text(module_code)
+            filters={"OwnerType": "MODULE", "OwnerCode": module_code},
         )
         output: List[ComponentRecord] = []
         for r in rows:
@@ -632,9 +632,9 @@ class ModuleService(BaseService):
         return str(self.repo.materialize_document_blob(AppConfig.SHEET_DOCUMENTS, doc_id, file_path))
 
     def get_module_documents(self, module_code: str) -> List[DocumentRecord]:
-        rows = self.repo.filter_dicts(
+        rows = self.repo.list_dicts(
             AppConfig.SHEET_DOCUMENTS,
-            lambda r: norm_text(r.get("OwnerType")) == "MODULE" and norm_text(r.get("OwnerCode")) == norm_text(module_code)
+            filters={"OwnerType": "MODULE", "OwnerCode": module_code},
         )
         output: List[DocumentRecord] = []
         for r in rows:
@@ -979,10 +979,7 @@ class ProductService(BaseService):
                 )
 
     def get_product_module_links(self, product_code: str) -> List[ProductModuleLinkRecord]:
-        rows = self.repo.filter_dicts(
-            AppConfig.SHEET_PRODUCT_MODULES,
-            lambda r: norm_text(r.get("ProductCode")) == norm_text(product_code)
-        )
+        rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_MODULES, filters={"ProductCode": product_code})
         output: List[ProductModuleLinkRecord] = []
         for r in rows:
             output.append(ProductModuleLinkRecord(
@@ -1077,10 +1074,7 @@ class ProductService(BaseService):
         return str(self.repo.materialize_document_blob(AppConfig.SHEET_PRODUCT_DOCUMENTS, prod_doc_id, file_path))
 
     def get_product_documents(self, product_code: str) -> List[ProductDocumentRecord]:
-        rows = self.repo.filter_dicts(
-            AppConfig.SHEET_PRODUCT_DOCUMENTS,
-            lambda r: norm_text(r.get("ProductCode")) == norm_text(product_code)
-        )
+        rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_DOCUMENTS, filters={"ProductCode": product_code})
         output: List[ProductDocumentRecord] = []
         for r in rows:
             output.append(ProductDocumentRecord(
@@ -1132,10 +1126,9 @@ class ProductService(BaseService):
         return workorder_id
 
     def get_product_workorders(self, product_code: str) -> List[WorkOrderRecord]:
-        rows = self.repo.filter_dicts(
+        rows = self.repo.list_dicts(
             AppConfig.SHEET_WORKORDERS,
-            lambda r: norm_text(r.get("OwnerType")) == "PRODUCT"
-            and norm_text(r.get("OwnerCode")) == norm_text(product_code)
+            filters={"OwnerType": "PRODUCT", "OwnerCode": product_code},
         )
         output: List[WorkOrderRecord] = []
         for r in rows:
@@ -1584,10 +1577,7 @@ class ProjectService(BaseService):
                 )
 
     def get_project_module_links(self, project_code: str) -> List[ProjectModuleLinkRecord]:
-        rows = self.repo.filter_dicts(
-            AppConfig.SHEET_PROJECT_MODULES,
-            lambda r: norm_text(r.get("ProjectCode")) == norm_text(project_code)
-        )
+        rows = self.repo.list_dicts(AppConfig.SHEET_PROJECT_MODULES, filters={"ProjectCode": project_code})
         output: List[ProjectModuleLinkRecord] = []
         for r in rows:
             output.append(ProjectModuleLinkRecord(
@@ -1699,10 +1689,7 @@ class ProjectService(BaseService):
                     )
 
     def get_project_tasks(self, project_code: str) -> List[ProjectTaskRecord]:
-        rows = self.repo.filter_dicts(
-            AppConfig.SHEET_PROJECT_TASKS,
-            lambda r: norm_text(r.get("ProjectCode")) == norm_text(project_code)
-        )
+        rows = self.repo.list_dicts(AppConfig.SHEET_PROJECT_TASKS, filters={"ProjectCode": project_code})
         output: List[ProjectTaskRecord] = []
         for r in rows:
             output.append(ProjectTaskRecord(
@@ -1828,10 +1815,7 @@ class ProjectService(BaseService):
         return doc_id
 
     def get_project_documents(self, project_code: str) -> List[ProjectDocumentRecord]:
-        rows = self.repo.filter_dicts(
-            AppConfig.SHEET_PROJECT_DOCUMENTS,
-            lambda r: norm_text(r.get("ProjectCode")) == norm_text(project_code)
-        )
+        rows = self.repo.list_dicts(AppConfig.SHEET_PROJECT_DOCUMENTS, filters={"ProjectCode": project_code})
         output: List[ProjectDocumentRecord] = []
         for r in rows:
             output.append(ProjectDocumentRecord(
@@ -1905,10 +1889,9 @@ class ProjectService(BaseService):
         return workorder_id
 
     def get_project_workorders(self, project_code: str) -> List[WorkOrderRecord]:
-        rows = self.repo.filter_dicts(
+        rows = self.repo.list_dicts(
             AppConfig.SHEET_WORKORDERS,
-            lambda r: norm_text(r.get("OwnerType")) == "PROJECT"
-            and norm_text(r.get("OwnerCode")) == norm_text(project_code)
+            filters={"OwnerType": "PROJECT", "OwnerCode": project_code},
         )
         output: List[WorkOrderRecord] = []
         for r in rows:
@@ -1994,25 +1977,26 @@ class ProjectService(BaseService):
             )
 
         all_module_rows = self.repo.list_dicts(AppConfig.SHEET_MODULES)
-        all_task_rows = self.repo.list_dicts(AppConfig.SHEET_TASKS)
-        all_link_rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_MODULES)
-        all_doc_rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_DOCUMENTS)
-        all_wo_rows = self.repo.list_dicts(AppConfig.SHEET_WORKORDERS)
+        all_link_rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_MODULES, filters={"ProductCode": product_code})
+        all_doc_rows = self.repo.list_dicts(AppConfig.SHEET_PRODUCT_DOCUMENTS, filters={"ProductCode": product_code})
+        all_wo_rows = self.repo.list_dicts(
+            AppConfig.SHEET_WORKORDERS,
+            filters={"OwnerType": "PRODUCT", "OwnerCode": product_code},
+        )
 
         links = []
         for r in all_link_rows:
-            if norm_text(r.get("ProductCode")) == norm_text(product_code):
-                links.append(ProductModuleLinkRecord(
-                    link_id=norm_text(r["LinkID"]),
-                    product_code=norm_text(r["ProductCode"]),
-                    module_code=norm_text(r["ModuleCode"]),
-                    module_order=to_int(r["ModuleOrder"]),
-                    module_qty=max(1, to_int(r["ModuleQty"], 1)),
-                    dependency_module_code=norm_text(r["DependencyModuleCode"]),
-                    notes=norm_text(r["Notes"]),
-                    created_on=norm_text(r["CreatedOn"]),
-                    updated_on=norm_text(r["UpdatedOn"]),
-                ))
+            links.append(ProductModuleLinkRecord(
+                link_id=norm_text(r["LinkID"]),
+                product_code=norm_text(r["ProductCode"]),
+                module_code=norm_text(r["ModuleCode"]),
+                module_order=to_int(r["ModuleOrder"]),
+                module_qty=max(1, to_int(r["ModuleQty"], 1)),
+                dependency_module_code=norm_text(r["DependencyModuleCode"]),
+                notes=norm_text(r["Notes"]),
+                created_on=norm_text(r["CreatedOn"]),
+                updated_on=norm_text(r["UpdatedOn"]),
+            ))
         links.sort(key=lambda x: x.module_order)
 
         module_lookup = {}
@@ -2033,13 +2017,11 @@ class ProjectService(BaseService):
                 )
 
         task_rows_by_module: Dict[str, List[Dict[str, Any]]] = {}
-        for r in all_task_rows:
-            if norm_text(r.get("OwnerType")) != "MODULE":
-                continue
-            owner_code = norm_text(r.get("OwnerCode"))
-            if not owner_code:
-                continue
-            task_rows_by_module.setdefault(owner_code, []).append(r)
+        for module_code in {link.module_code for link in links if norm_text(link.module_code)}:
+            task_rows_by_module[module_code] = self.repo.list_dicts(
+                AppConfig.SHEET_TASKS,
+                filters={"OwnerType": "MODULE", "OwnerCode": module_code},
+            )
 
         tasks_by_module = {}
         total_hours = 0.0
@@ -2066,35 +2048,33 @@ class ProjectService(BaseService):
 
         docs = []
         for r in all_doc_rows:
-            if norm_text(r.get("ProductCode")) == norm_text(product_code):
-                docs.append(ProductDocumentRecord(
-                    prod_doc_id=norm_text(r["ProdDocID"]),
-                    product_code=norm_text(r["ProductCode"]),
-                    section_name=norm_text(r["SectionName"]),
-                    doc_name=norm_text(r["DocName"]),
-                    doc_type=norm_text(r["DocType"]),
-                    file_path=norm_text(r["FilePath"]),
-                    instruction_text=norm_text(r["InstructionText"]),
-                    added_on=norm_text(r["AddedOn"]),
-                    updated_on=norm_text(r["UpdatedOn"]),
-                ))
+            docs.append(ProductDocumentRecord(
+                prod_doc_id=norm_text(r["ProdDocID"]),
+                product_code=norm_text(r["ProductCode"]),
+                section_name=norm_text(r["SectionName"]),
+                doc_name=norm_text(r["DocName"]),
+                doc_type=norm_text(r["DocType"]),
+                file_path=norm_text(r["FilePath"]),
+                instruction_text=norm_text(r["InstructionText"]),
+                added_on=norm_text(r["AddedOn"]),
+                updated_on=norm_text(r["UpdatedOn"]),
+            ))
 
         workorders = []
         for r in all_wo_rows:
-            if norm_text(r.get("OwnerType")) == "PRODUCT" and norm_text(r.get("OwnerCode")) == norm_text(product_code):
-                workorders.append(WorkOrderRecord(
-                    workorder_id=norm_text(r["WorkOrderID"]),
-                    owner_type=norm_text(r["OwnerType"]),
-                    owner_code=norm_text(r["OwnerCode"]),
-                    workorder_name=norm_text(r["WorkOrderName"]),
-                    stage=norm_text(r["Stage"]),
-                    owner=norm_text(r["Owner"]),
-                    due_date=norm_text(r["DueDate"]),
-                    status=norm_text(r["Status"]),
-                    notes=norm_text(r["Notes"]),
-                    created_on=norm_text(r["CreatedOn"]),
-                    updated_on=norm_text(r["UpdatedOn"]),
-                ))
+            workorders.append(WorkOrderRecord(
+                workorder_id=norm_text(r["WorkOrderID"]),
+                owner_type=norm_text(r["OwnerType"]),
+                owner_code=norm_text(r["OwnerCode"]),
+                workorder_name=norm_text(r["WorkOrderName"]),
+                stage=norm_text(r["Stage"]),
+                owner=norm_text(r["Owner"]),
+                due_date=norm_text(r["DueDate"]),
+                status=norm_text(r["Status"]),
+                notes=norm_text(r["Notes"]),
+                created_on=norm_text(r["CreatedOn"]),
+                updated_on=norm_text(r["UpdatedOn"]),
+            ))
 
         modules = [module_lookup[link.module_code] for link in links if link.module_code in module_lookup]
 

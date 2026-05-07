@@ -77,6 +77,14 @@ class ProductPage(BasePage):
         self.product_select_var = tk.StringVar()
 
         self._build_ui()
+        self._loaded_product_updated_on = ""
+        self.track_dirty_vars(
+            self.quote_ref_var,
+            self.product_name_var,
+            self.description_var,
+            self.revision_var,
+            self.status_var_local,
+        )
 
     # ========================================================
     # UI
@@ -467,6 +475,9 @@ class ProductPage(BasePage):
     def refresh_page(self):
         if not self.require_workbook():
             return
+        if self.has_unsaved_changes():
+            self.set_status("Unsaved product edits. Save or refresh when ready.")
+            return
 
         product_code = getattr(self.app, "selected_product_code", "").strip()
         if not product_code:
@@ -498,6 +509,7 @@ class ProductPage(BasePage):
             show_error("Product Refresh Error", str(exc))
 
     def _clear_all_views(self):
+        self.begin_programmatic_update()
         self.product_code_var.set("")
         self.quote_ref_var.set("")
         self.product_name_var.set("")
@@ -512,14 +524,19 @@ class ProductPage(BasePage):
         self.module_order_listbox.delete(0, tk.END)
 
         self.clear_workorder_editor()
+        self._loaded_product_updated_on = ""
+        self.end_programmatic_update(clean=True)
 
     def _load_product_into_form(self, product: ProductRecord):
+        self.begin_programmatic_update()
         self.product_code_var.set(product.product_code)
         self.quote_ref_var.set(product.quote_ref)
         self.product_name_var.set(product.product_name)
         self.description_var.set(product.description)
         self.revision_var.set(product.revision or "R0")
         self.status_var_local.set(product.status or "Draft")
+        self._loaded_product_updated_on = norm_text(product.updated_on)
+        self.end_programmatic_update(clean=True)
 
     def _load_module_links(self, bundle):
         treeview_clear(self.product_modules_tree)
@@ -685,6 +702,13 @@ class ProductPage(BasePage):
             revision = self.revision_var.get().strip() or "R0"
             status = self.status_var_local.get().strip() or "Draft"
             existing_code = self.product_code_var.get().strip() or None
+            if existing_code and self.check_record_conflict(
+                AppConfig.SHEET_PRODUCTS,
+                "ProductCode",
+                existing_code,
+                self._loaded_product_updated_on,
+            ):
+                return
 
             new_code = self.app.services.products.create_or_update_product(
                 quote_ref=quote_ref,
@@ -696,8 +720,10 @@ class ProductPage(BasePage):
             )
 
             self.app.set_selected_product(new_code)
+            self.mark_clean()
             self.refresh_page()
             self.app.refresh_home_page()
+            self.app.note_local_data_saved()
             self.set_status(f"Product saved: {new_code}")
 
         except Exception as exc:
@@ -2003,6 +2029,9 @@ def _final_build_product_parts_card(self, parent):
 def _final_refresh_page(self):
     if not self.require_workbook():
         return
+    if self.has_unsaved_changes():
+        self.set_status("Unsaved product edits. Save or refresh when ready.")
+        return
     try:
         self.refresh_product_selector()
         _final_refresh_part_dropdowns(self)
@@ -2081,6 +2110,7 @@ def _final_refresh_page(self):
         self.product_summary_label.config(
             text=f"🧩 {bundle.product.product_name} | Quote: {bundle.product.quote_ref} | Rev: {bundle.product.revision} | Code: {bundle.product.product_code}"
         )
+        self.mark_clean()
         self.set_status(f"Loaded product: {bundle.product.product_code}")
     except Exception as exc:
         show_error('Product Refresh Error', str(exc))

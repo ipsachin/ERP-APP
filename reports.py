@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from importlib import import_module
+import threading
 from typing import List, Optional
 
-from tkinter import filedialog, simpledialog
+from tkinter import filedialog, messagebox, simpledialog
 
 from app_config import AppConfig
 
@@ -85,9 +86,32 @@ def ensure_reportlab_loaded() -> None:
 
 
 class ReportService:
-    def __init__(self, service_hub, mailer=None):
+    def __init__(self, service_hub, mailer=None, app=None):
         self.services = service_hub
         self.mailer = mailer
+        self.app = app
+
+    def _run_background(self, label: str, worker) -> None:
+        if self.app is None:
+            worker()
+            return
+
+        self.app.set_status(f"{label}...")
+
+        def _target():
+            try:
+                worker()
+            except Exception as exc:
+                self.app.root.after(0, lambda exc=exc: self._background_failed(label, exc))
+            else:
+                self.app.root.after(0, lambda: self.app.set_status(f"{label} complete."))
+
+        threading.Thread(target=_target, daemon=True).start()
+
+    def _background_failed(self, label: str, exc: Exception) -> None:
+        if self.app is not None:
+            self.app.set_status(f"{label} failed: {exc}")
+        messagebox.showerror(f"{label} Failed", str(exc))
 
     # ========================================================
     # Public dialog helpers
@@ -106,7 +130,7 @@ class ReportService:
         if not pdf_path:
             return None
 
-        self.build_module_pdf(module_code, pdf_path)
+        self._run_background("Building module report", lambda: self.build_module_pdf(module_code, pdf_path))
         return pdf_path
 
     def generate_product_quote_dialog(self, product_code: str) -> Optional[str]:
@@ -122,7 +146,7 @@ class ReportService:
         if not pdf_path:
             return None
 
-        self.build_product_quote_pdf(product_code, pdf_path)
+        self._run_background("Building product quote", lambda: self.build_product_quote_pdf(product_code, pdf_path))
         return pdf_path
 
     def generate_project_report_dialog(self, project_code: str) -> Optional[str]:
@@ -138,7 +162,7 @@ class ReportService:
         if not pdf_path:
             return None
 
-        self.build_project_report_pdf(project_code, pdf_path)
+        self._run_background("Building project report", lambda: self.build_project_report_pdf(project_code, pdf_path))
         return pdf_path
 
     def email_module_report_dialog(self, module_code: str) -> Optional[str]:
@@ -151,15 +175,17 @@ class ReportService:
 
         AppConfig.ensure_directories()
         pdf_path = str(AppConfig.TEMP_DIR / f"{safe_filename(module_code)}_Module_Report.pdf")
-        self.build_module_pdf(module_code, pdf_path)
+        def _worker():
+            self.build_module_pdf(module_code, pdf_path)
+            subject = f"Liquimech Module Report - {module_code}"
+            body = (
+                f"Hello,\n\n"
+                f"Please find attached the module report for:\n{module_code}\n\n"
+                f"Regards,\nLiquimech ERP Desktop Pro"
+            )
+            self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
 
-        subject = f"Liquimech Module Report - {module_code}"
-        body = (
-            f"Hello,\n\n"
-            f"Please find attached the module report for:\n{module_code}\n\n"
-            f"Regards,\nLiquimech ERP Desktop Pro"
-        )
-        self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
+        self._run_background("Emailing module report", _worker)
         return pdf_path
 
     def email_product_quote_dialog(self, product_code: str) -> Optional[str]:
@@ -172,15 +198,17 @@ class ReportService:
 
         AppConfig.ensure_directories()
         pdf_path = str(AppConfig.TEMP_DIR / f"{safe_filename(product_code)}_Product_Quote.pdf")
-        self.build_product_quote_pdf(product_code, pdf_path)
+        def _worker():
+            self.build_product_quote_pdf(product_code, pdf_path)
+            subject = f"Liquimech Product Quote - {product_code}"
+            body = (
+                f"Hello,\n\n"
+                f"Please find attached the product quote for:\n{product_code}\n\n"
+                f"Regards,\nLiquimech ERP Desktop Pro"
+            )
+            self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
 
-        subject = f"Liquimech Product Quote - {product_code}"
-        body = (
-            f"Hello,\n\n"
-            f"Please find attached the product quote for:\n{product_code}\n\n"
-            f"Regards,\nLiquimech ERP Desktop Pro"
-        )
-        self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
+        self._run_background("Emailing product quote", _worker)
         return pdf_path
 
     def email_project_report_dialog(self, project_code: str) -> Optional[str]:
@@ -193,15 +221,17 @@ class ReportService:
 
         AppConfig.ensure_directories()
         pdf_path = str(AppConfig.TEMP_DIR / f"{safe_filename(project_code)}_Project_Report.pdf")
-        self.build_project_report_pdf(project_code, pdf_path)
+        def _worker():
+            self.build_project_report_pdf(project_code, pdf_path)
+            subject = f"Liquimech Project Report - {project_code}"
+            body = (
+                f"Hello,\n\n"
+                f"Please find attached the live project report for:\n{project_code}\n\n"
+                f"Regards,\nLiquimech ERP Desktop Pro"
+            )
+            self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
 
-        subject = f"Liquimech Project Report - {project_code}"
-        body = (
-            f"Hello,\n\n"
-            f"Please find attached the live project report for:\n{project_code}\n\n"
-            f"Regards,\nLiquimech ERP Desktop Pro"
-        )
-        self.mailer.send_email_with_attachment(to_email, subject, body, pdf_path)
+        self._run_background("Emailing project report", _worker)
         return pdf_path
 
     # ========================================================

@@ -1,8 +1,57 @@
 # Liquimech Project Management Suite
 
-Liquimech ERP is a desktop application built with Tkinter. The project uses Excel workbooks for stored data and includes reporting, mail, scheduling, products, projects, parts, and job card management screens.
+Liquimech ERP is a desktop project-management and operations app for Liquimech's engineering workflow. It is built with Python and Tkinter, and supports both workbook-backed local use and online use through a PostgREST API.
 
-## Project setup
+This README is living project documentation. Keep it focused on the current architecture, operating procedures, and maintenance notes. Use git history, release notes, or pull request descriptions for chronological changelogs.
+
+## Product Scope
+
+The app manages the main records used across Liquimech projects:
+
+- assemblies and modules
+- products and product-to-module links
+- live orders and projects
+- project tasks, dependencies, and schedules
+- parts and purchasing details
+- work orders and completed jobs
+- document attachments
+- PDF reports and email workflows
+
+The first screen is the operational dashboard. The primary navigation opens the module, product, project, parts, scheduler, job-card, completed-job, and report workflows.
+
+## Runtime Modes
+
+The app supports two runtime data modes:
+
+- `online`: records and attachments are read and written through a PostgREST service.
+- `local`: records are read and written to a local Excel workbook.
+
+`online` is the preferred mode for shared data. `local` remains useful for development, offline work, and workbook import/export scenarios.
+
+Direct PostgreSQL access is not a desktop runtime mode. The desktop app should talk to the database through the API layer.
+
+## Repository Map
+
+| Path | Purpose |
+| --- | --- |
+| `main.py` | Application entry point, root window, navigation, online refresh controls, and app-level services. |
+| `app_config.py` | Runtime constants, environment loading, backend selection, updater settings, and operational limits. |
+| `storage.py` | Repository adapters for workbook, PostgreSQL migration helpers, and PostgREST-backed online mode. |
+| `services.py` | Domain service layer for modules, products, projects, dependencies, documents, and job records. |
+| `reports.py` | PDF generation and email/report orchestration. |
+| `ui_common.py` | Shared UI primitives, page base class, dirty-state helpers, and common widgets. |
+| `ui_modules.py` | Assembly/module management UI. |
+| `ui_products.py` | Product management UI. |
+| `ui_projects.py` | Live order/project management UI. |
+| `ui_parts.py` | Parts catalog UI. |
+| `sql/postgres_schema.sql` | PostgreSQL schema, indexes, document blob table, and app change-log triggers. |
+| `scripts/` | Migration, validation, health-check, and utility scripts. |
+| `assets/` | Shipped images and UI assets. |
+| `workspace/` | Runtime data, exports, temp files, and local workbook/document folders. |
+| `Liquimech ERP.spec` | PyInstaller release build configuration. |
+| `installer.iss` | Windows Inno Setup installer definition. |
+
+## Local Development
 
 Create and activate a virtual environment:
 
@@ -17,270 +66,42 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-If you need to regenerate `requirements.txt` from the current project imports, run:
-
-```bash
-python generate_requirements.py
-```
-
-This script scans the Python files in the project, resolves installed package names where possible, and rewrites `requirements.txt` with pinned versions. It is useful when dependencies have changed and you want to refresh the tracked requirements file.
-
 Run the app:
 
 ```bash
 python main.py
 ```
 
-## PostgreSQL migration
+Regenerate `requirements.txt` after dependency changes:
 
-This project now supports running against PostgreSQL for development.
+```bash
+python generate_requirements.py
+```
 
-The current migration flow has two parts:
+The generator scans the Python files, resolves installed package names where possible, and rewrites `requirements.txt` with pinned versions. Review the diff before committing the regenerated file.
 
-- structured app data is migrated from the Excel workbook into PostgreSQL tables
-- document attachments are migrated from local files into PostgreSQL blob storage
+## Configuration
 
-### 1. Prepare the environment
-
-Copy the example environment file:
+Copy the example environment file when setting up a new machine:
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in the PostgreSQL values in `.env`:
-
-```bash
-ERP_DATA_BACKEND=online
-PGHOST=your-digitalocean-host
-PGPORT=25060
-PGDATABASE=defaultdb
-PGUSER=your-db-user
-PGPASSWORD=your-db-password
-PGSSLMODE=verify-full
-PGSSLROOTCERT=certs/ca-certificate.crt
-PGCONNECT_TIMEOUT=10
-ERP_WORKBOOK_PATH=workspace/data/YourWorkbook.xlsx
-```
-
-Important:
-
-- `PGSSLROOTCERT` should point to the CA certificate downloaded from DigitalOcean
-- `ERP_DATA_BACKEND=online` makes the desktop app use the deployed PostgREST service
-- `ERP_WORKBOOK_PATH` should point to the workbook you want to import during migration
-
-### 2. Verify the secure database connection
-
-Run:
-
-```bash
-python scripts/test_postgres_connection.py
-```
-
-Expected result:
-
-- TLS verification succeeds
-- the script prints the connected database, user, and server version
-
-If this fails with a timeout:
-
-- confirm the database is reachable from your machine
-- for development, allow your public IP in DigitalOcean trusted sources
-- for production, prefer a private database plus an API layer instead of direct desktop-to-database access
-
-### 3. Apply the PostgreSQL schema
-
-Run:
-
-```bash
-python scripts/migrate_workbook_to_postgres.py --schema-only
-```
-
-This creates the PostgreSQL tables used by the app, including:
-
-- `parts`
-- `modules`
-- `tasks`
-- `components`
-- `documents`
-- `products`
-- `product_modules`
-- `product_documents`
-- `projects`
-- `project_modules`
-- `project_tasks`
-- `project_documents`
-- `workorders`
-- `completed_jobs`
-- `completed_job_lines`
-- `document_blobs`
-
-### 4. Run a workbook schema preflight
-
-Before importing, validate the workbook structure:
-
-```bash
-python scripts/validate_workbook_schema.py
-```
-
-Or run the same validation through the importer:
-
-```bash
-python scripts/migrate_workbook_to_postgres.py --preflight-only
-```
-
-What the preflight checks:
-
-- missing expected sheets
-- extra workbook sheets
-- missing expected headers
-- extra headers
-- reordered headers
-- duplicate headers
-
-How it behaves:
-
-- missing or renamed required headers are treated as blocking issues
-- duplicate headers are treated as blocking issues
-- missing expected sheets are reported, but older workbooks can still import if those sheets are not present
-- extra sheets and extra columns are reported, but ignored during import
-- reordered columns are reported, but import still works because columns are matched by header name
-
-### 5. Migrate workbook data into PostgreSQL
-
-Run:
-
-```bash
-python scripts/migrate_workbook_to_postgres.py --truncate-first
-```
-
-This imports the workbook sheets into PostgreSQL.
-
-Current sheet-to-table mapping:
-
-- `Parts` -> `parts`
-- `Modules` -> `modules`
-- `Tasks` -> `tasks`
-- `Components` -> `components`
-- `Documents` -> `documents`
-- `Products` -> `products`
-- `ProductModules` -> `product_modules`
-- `ProductDocuments` -> `product_documents`
-- `Projects` -> `projects`
-- `ProjectModules` -> `project_modules`
-- `ProjectTasks` -> `project_tasks`
-- `ProjectDocuments` -> `project_documents`
-- `WorkOrders` -> `workorders`
-- `CompletedJobs` -> `completed_jobs`
-- `CompletedJobLines` -> `completed_job_lines`
-
-Notes:
-
-- the importer skips workbook sheets that do not exist yet in older files
-- the importer also repairs known legacy `Components` row layouts during import
-- the importer matches columns by header name, so reordered columns and extra non-app columns do not break import
-- `--truncate-first` clears the PostgreSQL tables before re-importing, which is useful during development
-
-### 6. Migrate document attachments into PostgreSQL
-
-Workbook row data and document file contents are migrated separately.
-
-After the workbook rows are imported, run:
-
-```bash
-python scripts/migrate_document_attachments_to_postgres.py
-```
-
-This scans these document record tables:
-
-- `documents`
-- `product_documents`
-- `project_documents`
-
-For each document row, it:
-
-- reads the local file from the existing `FilePath`
-- uploads the bytes into the `document_blobs` table
-- updates the row `FilePath` to a database URI such as `db://Documents/<id>/filename`
-
-If a local file is missing, the script skips it and reports that path.
-
-### 7. Run the app in online mode
-
-Once the schema, workbook rows, and attachments have been migrated, start the app:
-
-```bash
-python main.py
-```
-
-When `.env` contains `ERP_DATA_BACKEND=online`, the app should:
-
-- show `[Online]` in the window title
-- show a PostgREST connection label on the home page
-- disable the `Create Workbook` and `Open Workbook` buttons
-
-### 8. Verify record types and attachments
-
-Recommended checks after migration:
-
-1. Open assemblies and confirm modules, tasks, components, and module documents load.
-2. Open products and confirm product modules, product documents, and work orders load.
-3. Open live orders and confirm project modules, project tasks, project documents, and completed jobs load.
-4. Open a migrated document attachment and confirm it opens from remote temp storage.
-5. Add a new document in online mode and confirm it can be opened again after refresh.
-
-### Scripts involved in the migration
-
-- `scripts/test_postgres_connection.py`
-  Verifies the secure PostgreSQL connection using the CA certificate.
-- `scripts/migrate_workbook_to_postgres.py`
-  Creates the schema, validates workbook structure, and imports workbook row data into PostgreSQL.
-- `scripts/validate_workbook_schema.py`
-  Runs the workbook preflight report without changing the database.
-- `scripts/migrate_document_attachments_to_postgres.py`
-  Uploads existing local attachment files into PostgreSQL blob storage.
-
-### Current scope
-
-This PostgreSQL-backed deployment path is suitable for development and internal testing.
-
-At the moment:
-
-- structured records can be stored in PostgreSQL
-- document attachment bytes can also be stored in PostgreSQL
-- the desktop app can run in `online` mode through PostgREST or `local` mode with a workbook
-
-For a production rollout, the API-backed path is preferred so the desktop app does not connect to the database directly.
-
-## App modes
-
-The desktop app now has two primary runtime modes:
-
-- `online`: use a PostgREST service over HTTP
-- `local`: use a local workbook file
-
-Current status:
-
-- `ERP_DATA_BACKEND=online` means "use PostgREST over HTTP"
-- `ERP_DATA_BACKEND=local` means "use a local workbook file"
-- direct PostgreSQL is no longer a desktop runtime mode
-- the legacy `backend/` scaffold is no longer required by the desktop runtime
-
-### Environment
-
-Point the desktop app at your PostgREST service:
-
-```bash
-ERP_DATA_BACKEND=online
-ERP_API_BASE_URL=http://127.0.0.1:3000
-ERP_API_PREFIX=
-```
-
-For your DigitalOcean deployment, `ERP_API_BASE_URL` should be the public App Platform URL of the PostgREST service.
-
-### Run the desktop app through PostgREST
-
-Set these in `.env`:
+Common settings:
+
+| Variable | Use |
+| --- | --- |
+| `ERP_DATA_BACKEND` | `online` for PostgREST mode, `local` for workbook mode. |
+| `ERP_API_BASE_URL` | Base URL of the PostgREST service, such as `http://127.0.0.1:3000` or the DigitalOcean App Platform URL. |
+| `ERP_API_PREFIX` | Optional API path prefix. Leave blank when PostgREST is mounted at the service root. |
+| `ERP_WORKBOOK_PATH` | Workbook path used in local mode and by migration scripts. |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` | PostgreSQL connection values used by migration and validation scripts. |
+| `PGSSLMODE` | Usually `verify-full` for DigitalOcean PostgreSQL. |
+| `PGSSLROOTCERT` | Path to the PostgreSQL CA certificate. |
+| `PGCONNECT_TIMEOUT` | Connection timeout for PostgreSQL scripts. |
+
+Example online configuration:
 
 ```bash
 ERP_DATA_BACKEND=online
@@ -288,227 +109,287 @@ ERP_API_BASE_URL=https://your-postgrest-service.ondigitalocean.app
 ERP_API_PREFIX=
 ```
 
-Then start the desktop app with:
-
-```bash
-python main.py
-```
-
 Expected behavior in online mode:
 
 - the window title shows `[Online]`
 - the status bar shows a PostgREST connection label
-- the workbook create/open buttons are disabled
+- workbook create/open buttons are disabled
 - data reads and writes go through HTTP to PostgREST
 
-### Test the PostgREST connection
+## Data Model
 
-Run:
+The app historically uses Excel sheet names internally. Repository adapters map those sheet names to database tables when running online.
+
+| Workbook sheet | PostgreSQL table |
+| --- | --- |
+| `Parts` | `parts` |
+| `Modules` | `modules` |
+| `Tasks` | `tasks` |
+| `Components` | `components` |
+| `Documents` | `documents` |
+| `Products` | `products` |
+| `ProductModules` | `product_modules` |
+| `ProductDocuments` | `product_documents` |
+| `Projects` | `projects` |
+| `ProjectModules` | `project_modules` |
+| `ProjectTasks` | `project_tasks` |
+| `ProjectDocuments` | `project_documents` |
+| `WorkOrders` | `workorders` |
+| `CompletedJobs` | `completed_jobs` |
+| `CompletedJobLines` | `completed_job_lines` |
+
+Attachment bytes are stored in `document_blobs`. Document rows reference database-backed files with a URI such as `db://Documents/<id>/filename`.
+
+Online change detection uses `app_change_log`. PostgreSQL triggers write to this table when app tables are inserted, updated, or deleted.
+
+## Online Deployment
+
+The online architecture is:
+
+```text
+Desktop app -> PostgREST API -> PostgreSQL
+```
+
+Use `scripts/test_api_health.py` to verify the API is reachable:
 
 ```bash
 python scripts/test_api_health.py
 ```
 
-This calls the PostgREST root endpoint and confirms the service is reachable.
+Use `scripts/test_postgres_connection.py` to verify secure PostgreSQL connectivity for migration and maintenance scripts:
 
-### How the desktop app maps to PostgREST
+```bash
+python scripts/test_postgres_connection.py
+```
 
-The repository adapter in `storage.py` translates the app's sheet-based operations into PostgREST table calls.
+For DigitalOcean PostgreSQL:
 
-Examples:
+- download the CA certificate and point `PGSSLROOTCERT` to it
+- use `PGSSLMODE=verify-full`
+- allow your development IP only when needed
+- prefer private database access from the API service for production deployments
 
-- `Modules` -> `modules`
-- `Products` -> `products`
-- `Projects` -> `projects`
-- `ProductDocuments` -> `product_documents`
+## Migration Workflow
 
-Attachment blobs are stored in the `document_blobs` table and are also read and written through PostgREST.
+Run migrations against a backup or staging database first. The schema is designed to be additive where possible, but database triggers affect all clients writing to the same tables.
 
-which is the same shape you would want in production.
+Apply the PostgreSQL schema:
 
-## Main packaging files
+```bash
+python scripts/migrate_workbook_to_postgres.py --schema-only
+```
 
-- `Liquimech ERP.spec`: PyInstaller build configuration
-- `installer.iss`: Inno Setup installer script for Windows
+Validate the workbook before import:
 
-## Build the app with PyInstaller
+```bash
+python scripts/validate_workbook_schema.py
+```
 
-This project is currently configured as a `--onedir` build. That means the distributable is the whole output folder, not just a single executable.
+Or run the importer preflight:
 
-Build using the spec file:
+```bash
+python scripts/migrate_workbook_to_postgres.py --preflight-only
+```
+
+Import workbook rows into PostgreSQL:
+
+```bash
+python scripts/migrate_workbook_to_postgres.py --truncate-first
+```
+
+`--truncate-first` clears the target app tables before re-importing. Use it for development or planned cutovers, not against live data unless that is intentional.
+
+Migrate document attachments after row import:
+
+```bash
+python scripts/migrate_document_attachments_to_postgres.py
+```
+
+The attachment script reads local file paths from `documents`, `product_documents`, and `project_documents`, uploads file bytes into `document_blobs`, and rewrites document `FilePath` values to database URIs.
+
+Recommended post-migration checks:
+
+- open assemblies and confirm modules, tasks, components, and documents load
+- open products and confirm product modules, product documents, and work orders load
+- open live orders and confirm project modules, tasks, documents, and completed jobs load
+- open a migrated attachment
+- add a new attachment in online mode, refresh, and open it again
+- verify an older app build can still save records if any users have not upgraded yet
+
+## Change Refresh Behavior
+
+The app does not periodically overwrite the active screen. That avoids clobbering edits while a user is typing.
+
+Online mode uses a more deliberate refresh model:
+
+- pages track whether the current form has unsaved edits
+- navigation warns before leaving a dirty page
+- manual refresh checks for unsaved edits before reloading data
+- online change checks read `app_change_log` so the app can detect remote updates without full-table scans
+
+If a page reports that remote data has changed, save or discard local edits before refreshing that page.
+
+The refresh throttle is configured by `ONLINE_CHANGE_CHECK_MIN_SECONDS` in `app_config.py`.
+
+## Operational Notes
+
+Application exceptions are written to a rotating log file:
+
+```text
+workspace/temp/liquimech_erp.log
+```
+
+Attachment uploads are limited by `MAX_ATTACHMENT_BYTES` in `app_config.py`. The current default is 25 MB.
+
+Change-log retention is configured by `CHANGE_LOG_RETENTION_DAYS`. The online repository can prune old `app_change_log` records during normal operation.
+
+When applying schema changes to a live database:
+
+- back up the database first
+- test the migration against staging
+- check PostgREST role permissions after adding triggers or tables
+- verify old app builds can still write if they remain in use
+- deploy the new app only after the API schema cache has been refreshed
+
+If old builds fail after adding `app_change_log` triggers, check whether the database role used by PostgREST can insert into `app_change_log`. The fix is usually explicit grants or a carefully reviewed `SECURITY DEFINER` trigger function.
+
+## Packaging
+
+Release builds should use the spec file:
 
 ```bash
 pyinstaller "Liquimech ERP.spec"
 ```
 
-If this command does not work, instead of calling pyinstaller directly, use the Python module mechanism, which is more reliable:
-```bash
-python -m PyInstaller '.\Liquimech ERP.spec'
-```
-
-Use the spec file for release builds. It includes the extra PyInstaller collection rules needed for the bundled `psycopg` PostgreSQL driver, especially on Windows.
-
-Or build directly from the entry point.
-
-On macOS or Linux:
-
-```bash
-pyinstaller --noconfirm --windowed --onedir --name "Liquimech ERP" \
-  --add-data "assets:assets" \
-  --add-data "workspace/data:workspace/data" \
-  main.py
-```
-
-On Windows:
+On Windows, this form is often more reliable:
 
 ```bat
-pyinstaller --noconfirm --windowed --onedir --name "Liquimech ERP" ^
-  --add-data "assets;assets" ^
-  --add-data "workspace/data;workspace/data" ^
-  main.py
+python -m PyInstaller ".\Liquimech ERP.spec"
 ```
 
-Build output is written to `dist/`.
+The project is configured as a PyInstaller `--onedir` build. Distribute the full output folder, not just the executable.
 
-## Important packaging note
+Build output is written to:
 
-PyInstaller does not cross-compile. A Windows `.exe` must be built on Windows. A macOS build produces a macOS app bundle, not a Windows executable.
+```text
+dist/
+```
 
-That means:
+PyInstaller does not cross-compile. Build Windows executables on Windows and macOS app bundles on macOS.
 
-- build macOS app artifacts on macOS
-- build Windows app artifacts on Windows
+## Windows Installer
 
-## Windows installer
-
-The Windows installer is defined in `installer.iss` and expects a Windows PyInstaller build output at:
+The Windows installer is defined in `installer.iss` and expects this file:
 
 ```text
 dist\Liquimech ERP\Liquimech ERP.exe
 ```
 
-The installer is configured to install to:
+The installer installs to:
 
 ```text
 %LOCALAPPDATA%\Liquimech\LiquimechERP
 ```
 
-This is intentional. The app creates and writes folders at runtime, so installing to a user-writable location is safer than `Program Files`.
+This keeps runtime writes out of `Program Files`.
 
-### Build the Windows installer on Windows
-
-1. Build the Windows app with PyInstaller.
-2. Confirm this file exists:
-
-```text
-dist\Liquimech ERP\Liquimech ERP.exe
-```
-
-3. Open `installer.iss` in Inno Setup and compile it, or run:
+Build the installer on Windows by compiling `installer.iss` in Inno Setup, or run:
 
 ```bat
 ISCC installer.iss
 ```
 
-The generated installer will be written to the folder configured by `OutputDir`, currently:
+The generated installer is written to:
 
 ```text
 installer\
 ```
 
-## Windows auto-update with GitHub Releases
-
-This project can use the built-in Python updater to check the latest GitHub Release, compare versions, download the latest installer, and launch it for the user.
-
-Setup requirements:
-
-- Set `GITHUB_RELEASE_OWNER` in `app_config.py`
-- Set `GITHUB_RELEASE_REPO` in `app_config.py`
-- Set `GITHUB_RELEASE_ASSET_NAME` in `app_config.py`
-- Optionally adjust `GITHUB_RELEASE_CHECK_INTERVAL_SECONDS` in `app_config.py`
-- Upload the Windows installer asset to each GitHub Release using a consistent filename
-
-The updater checks the latest release using GitHub's latest-release API and looks for the configured installer asset.
-
-Important:
-
-- release tags should use a version-like format such as `v1.0.1`
-- the uploaded installer asset name must match `GITHUB_RELEASE_ASSET_NAME`
-- in-app installer launch is currently supported on Windows only
-- automatic startup checks are rate-limited and currently default to once per day
-- users can skip a specific release, and automatic checks will stay quiet until a newer version is published
-
-## Building the Windows installer from macOS
-
-You can compile the Inno Setup script on macOS using Docker, based on the approach described here:
-
-https://gist.github.com/amake/3e7194e5e61d0e1850bba144797fd797
-
-Run:
+macOS can compile the Inno Setup script with Docker if the Windows PyInstaller output already exists:
 
 ```bash
 docker run --rm -i -v "$PWD:/work" amake/innosetup installer.iss
 ```
 
-Important:
+This only packages an existing Windows build. It does not create the Windows executable.
 
-- this only compiles the Inno Setup installer
-- it does not create a Windows `.exe` build of the app
-- you still need Windows-built PyInstaller output in `dist/` before compiling the installer
+## Updates
 
-In other words, macOS plus Docker can package the Windows installer, but it cannot replace the Windows PyInstaller build step.
+The built-in updater can check GitHub Releases, compare versions, download the configured installer asset, and launch it for the user on Windows.
 
-## Portable distribution
+Updater configuration lives in `app_config.py`:
 
-If you do not want to use an installer, you can distribute the PyInstaller `--onedir` output folder directly.
+- `GITHUB_RELEASE_OWNER`
+- `GITHUB_RELEASE_REPO`
+- `GITHUB_RELEASE_ASSET_NAME`
+- `GITHUB_RELEASE_CHECK_INTERVAL_SECONDS`
 
-For a Windows build, distribute the whole folder:
+Release tags should use a version-like format such as `v1.0.1`. The uploaded installer asset name must match `GITHUB_RELEASE_ASSET_NAME`.
 
-```text
-dist\Liquimech ERP\
-```
+Automatic startup checks are rate-limited. Users can skip a specific release, and automatic checks remain quiet until a newer version is published.
 
-Do not send only the `.exe` from a `--onedir` build, because it depends on the other bundled files beside it.
+## Release Checklist
 
-## Release checklist
+Use this checklist for release preparation:
 
-Use this checklist when preparing a new release:
-
-1. Update the `VERSION` file if needed.
+1. Update `VERSION` if needed.
 2. Activate the project virtual environment.
-3. Run the app locally and confirm the main workflows still open correctly.
-4. If dependencies changed, run `python generate_requirements.py` and review the updated `requirements.txt`.
-5. Build the distributable with PyInstaller.
-6. If releasing for Windows, make sure the build was created on Windows and confirm this file exists:
+3. Run the app locally and check the main workflows.
+4. Run `python generate_requirements.py` if dependencies changed, then review `requirements.txt`.
+5. Build with PyInstaller using `Liquimech ERP.spec`.
+6. For Windows, confirm `dist\Liquimech ERP\Liquimech ERP.exe` exists.
+7. Compile `installer.iss` if releasing an installer.
+8. Test the packaged app before sharing it.
+9. Upload the installer to GitHub Releases if this version should be available through the updater.
+10. Commit source, configuration, and packaging definitions only. Leave generated artifacts out of git.
 
-```text
-dist\Liquimech ERP\Liquimech ERP.exe
+## Troubleshooting
+
+Missing Python package:
+
+```bash
+pip install -r requirements.txt
 ```
 
-7. If releasing a Windows installer, compile `installer.iss`.
-8. Test the packaged build before sharing it:
-   - open the app
-   - confirm the logo and bundled assets load
-   - open or create a workbook
-   - verify exports or temporary files can be written
-9. If this release should be available through the in-app updater, upload the installer to a GitHub Release and make sure the release tag and installer filename match the updater configuration in `app_config.py`.
-10. For installer releases, test the installed app by launching it from the installer and from the desktop shortcut.
-11. Clean up generated artifacts you do not want to commit, then commit only source and packaging definition files.
-12. Distribute either:
-   - the full `dist/Liquimech ERP/` folder for portable distribution
-   - or the generated installer from `installer/` for Windows installer distribution
+PostgREST health check fails:
 
-## Repository guidance
+- confirm `ERP_API_BASE_URL`
+- confirm the service is deployed and reachable
+- check whether `ERP_API_PREFIX` should be blank or set
+- restart or reload PostgREST after schema changes
 
-Recommended to track:
+PostgreSQL connection test fails:
+
+- confirm DigitalOcean trusted sources or private networking
+- confirm `PGSSLROOTCERT` points to the downloaded CA certificate
+- confirm `PGSSLMODE=verify-full`
+- check username, password, host, port, and database name
+
+Attachments fail to upload:
+
+- check `MAX_ATTACHMENT_BYTES`
+- confirm the source file exists
+- confirm the API role can read and write `document_blobs`
+
+Old clients fail after migration:
+
+- check trigger permissions for `app_change_log`
+- verify PostgREST role grants
+- test writes from the old app version before rolling out schema changes to production
+
+## Git Hygiene
+
+Track:
 
 - application source files
 - `requirements.txt`
+- SQL schema files
+- migration and validation scripts
 - `Liquimech ERP.spec`
 - `installer.iss`
 - shipped assets required by the app
 
-Recommended to ignore:
+Do not track:
 
 - `.venv/`
 - `__pycache__/`
@@ -518,6 +399,13 @@ Recommended to ignore:
 - `.DS_Store`
 - generated runtime files under `workspace/exports/`, `workspace/temp/`, and document subfolders
 
-## Current status
+## Maintenance Guidelines
 
-This README documents the packaging flow currently used by the project. If the app is later changed to store writable data in a dedicated user data directory, the installer strategy can be simplified further.
+Update this README when the current setup, architecture, data model, deployment workflow, or operational process changes.
+
+Avoid appending date-stamped status notes here. Prefer:
+
+- pull request descriptions for implementation history
+- release notes for user-facing changes
+- issue comments for investigation trails
+- commit messages for small technical context

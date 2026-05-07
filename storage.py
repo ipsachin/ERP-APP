@@ -615,6 +615,7 @@ import json
 import mimetypes
 import os
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
@@ -829,6 +830,10 @@ class ExcelRepository:
         self.invalidate_sheet_cache()
         self._validated_workbook_path = None
 
+    def prefetch_all(self) -> None:
+        for sheet_name in AppConfig.ALL_SHEETS:
+            self.list_dicts(sheet_name)
+
     def mark_dirty(self) -> None:
         self._dirty = True
 
@@ -924,12 +929,15 @@ class ExcelRepository:
         self.ensure_ready()
         return self.get_cached_rows(sheet_name)
 
-    def list_dicts(self, sheet_name: str) -> List[Dict[str, Any]]:
+    def list_dicts(self, sheet_name: str, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         headers = self.get_sheet_headers(sheet_name)
         output = []
         for row in self.list_rows(sheet_name):
             padded = list(row) + [None] * (len(headers) - len(row))
-            output.append(dict(zip(headers, padded)))
+            row_dict = dict(zip(headers, padded))
+            if filters and any(norm_text(row_dict.get(key)) != norm_text(value) for key, value in filters.items()):
+                continue
+            output.append(row_dict)
         return output
 
     def filter_rows(self, sheet_name: str, predicate: Callable[[List[Any]], bool]) -> List[List[Any]]:
@@ -1284,6 +1292,19 @@ class PostgresRepository:
     def reload_cache(self) -> None:
         self.invalidate_sheet_cache()
 
+    def prefetch_all(self) -> None:
+        for sheet_name in AppConfig.ALL_SHEETS:
+            self.list_dicts(sheet_name)
+
+    def get_latest_change_id(self) -> int:
+        return 0
+
+    def list_changes_since(self, _change_id: int) -> List[Dict[str, Any]]:
+        return []
+
+    def prune_change_log(self, _retention_days: int = 90) -> None:
+        return None
+
     def mark_dirty(self) -> None:
         return None
 
@@ -1360,15 +1381,28 @@ class PostgresRepository:
                 self._batch_conn = None
                 self.invalidate_sheet_cache()
 
-    def _fetch_sheet_dicts(self, sheet_name: str) -> List[Dict[str, Any]]:
+    def _fetch_sheet_dicts(self, sheet_name: str, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         sql = get_psycopg_sql()
         table_name = self.get_table_name(sheet_name)
         headers = self.get_sheet_headers(sheet_name)
         columns = self.get_column_names(sheet_name)
         _, primary_key_column = self.get_primary_key(sheet_name)
-        query = sql.SQL("SELECT {cols} FROM {table} ORDER BY {pk}").format(
+        where_sql = sql.SQL("")
+        params: list[Any] = []
+        if filters:
+            header_map = {header: column for header, column in zip(headers, columns)}
+            clauses = []
+            for header, value in filters.items():
+                if header not in header_map:
+                    continue
+                clauses.append(sql.SQL("{} = {}").format(sql.Identifier(header_map[header]), sql.Placeholder()))
+                params.append(value)
+            if clauses:
+                where_sql = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(clauses)
+        query = sql.SQL("SELECT {cols} FROM {table}{where} ORDER BY {pk}").format(
             cols=sql.SQL(", ").join(sql.Identifier(col) for col in columns),
             table=sql.Identifier(table_name),
+            where=where_sql,
             pk=sql.Identifier(primary_key_column),
         )
 
@@ -1376,14 +1410,16 @@ class PostgresRepository:
         success = False
         try:
             with conn.cursor() as cur:
-                cur.execute(query)
+                cur.execute(query, params)
                 rows = cur.fetchall()
             success = True
             return [dict(zip(headers, row)) for row in rows]
         finally:
             self._finish_connection(conn, owns_connection, success)
 
-    def list_dicts(self, sheet_name: str) -> List[Dict[str, Any]]:
+    def list_dicts(self, sheet_name: str, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        if filters:
+            return self._fetch_sheet_dicts(sheet_name, filters=filters)
         if sheet_name not in self._sheet_cache:
             self._sheet_cache[sheet_name] = self._fetch_sheet_dicts(sheet_name)
         return [dict(row) for row in self._sheet_cache[sheet_name]]
@@ -1918,6 +1954,43 @@ class ApiRepository:
     def reload_cache(self) -> None:
         self.invalidate_sheet_cache()
 
+    def prefetch_all(self) -> None:
+        for sheet_name in AppConfig.ALL_SHEETS:
+            self.list_dicts(sheet_name)
+
+    def get_latest_change_id(self) -> int:
+        rows = self._request_json(
+            "GET",
+            "/app_change_log",
+            query={"select": "id", "order": "id.desc", "limit": 1},
+        )
+        if not rows:
+            return 0
+        return int(rows[0].get("id") or 0)
+
+    def list_changes_since(self, change_id: int) -> List[Dict[str, Any]]:
+        rows = self._request_json(
+            "GET",
+            "/app_change_log",
+            query={
+                "select": "id,table_name,record_key,action,changed_at",
+                "id": f"gt.{int(change_id or 0)}",
+                "order": "id",
+            },
+        )
+        return rows or []
+
+    def prune_change_log(self, retention_days: int = 90) -> None:
+        days = max(1, int(retention_days or 90))
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        self._request_json(
+            "DELETE",
+            "/app_change_log",
+            query={"changed_at": f"lt.{cutoff}"},
+            headers={"Prefer": "return=minimal"},
+            timeout=10,
+        )
+
     def mark_dirty(self) -> None:
         return None
 
@@ -1952,7 +2025,9 @@ class ApiRepository:
         headers = self.get_sheet_headers(sheet_name)
         return headers[0], header_to_column_name(headers[0])
 
-    def list_dicts(self, sheet_name: str) -> List[Dict[str, Any]]:
+    def list_dicts(self, sheet_name: str, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        if filters:
+            return self._fetch_table_rows(sheet_name, filters=filters)
         if sheet_name not in self._sheet_cache:
             rows = self._fetch_table_rows(sheet_name)
             self._sheet_cache[sheet_name] = rows or []
@@ -2169,6 +2244,13 @@ class ApiRepository:
         updated_on: Optional[str] = None,
     ) -> str:
         src = Path(source_file_path)
+        max_bytes = int(getattr(AppConfig, "MAX_ATTACHMENT_BYTES", 25 * 1024 * 1024))
+        file_size = src.stat().st_size
+        if file_size > max_bytes:
+            raise ValueError(
+                f"Attachment is too large ({file_size / (1024 * 1024):.1f} MB). "
+                f"Maximum allowed size is {max_bytes / (1024 * 1024):.0f} MB."
+            )
         content_type = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
         data = src.read_bytes()
         payload = {
@@ -2178,7 +2260,7 @@ class ApiRepository:
             "original_path": str(src),
             "content_type": content_type,
             "file_data": "\\x" + data.hex(),
-            "file_size": len(data),
+            "file_size": file_size,
             "created_on": created_on or updated_on or now_str(),
             "updated_on": updated_on or created_on or now_str(),
         }

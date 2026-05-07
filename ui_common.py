@@ -89,7 +89,8 @@ class ToolTip:
             tw,
             text=self.text,
             justify="left",
-            background="#FFF8D8",
+            background=AppConfig.COLOR_ACCENT_SOFT,
+            foreground=AppConfig.COLOR_TEXT,
             relief="solid",
             borderwidth=1,
             padx=8,
@@ -115,6 +116,15 @@ def attach_tooltip(widget, text: str) -> ToolTip:
 
 class DraggableListbox(tk.Listbox):
     def __init__(self, master, **kw):
+        kw.setdefault("bg", AppConfig.COLOR_INPUT_BG)
+        kw.setdefault("fg", AppConfig.COLOR_TEXT)
+        kw.setdefault("selectbackground", AppConfig.COLOR_SELECTION)
+        kw.setdefault("selectforeground", AppConfig.COLOR_TEXT)
+        kw.setdefault("relief", "solid")
+        kw.setdefault("borderwidth", 1)
+        kw.setdefault("highlightthickness", 1)
+        kw.setdefault("highlightbackground", AppConfig.COLOR_GRID)
+        kw.setdefault("highlightcolor", AppConfig.COLOR_PRIMARY)
         super().__init__(master, **kw)
         self.cur_index: Optional[int] = None
         self.bind("<Button-1>", self._on_click)
@@ -150,11 +160,14 @@ def make_readonly_text(parent, height: int = 10, wrap: str = "word") -> tk.Text:
         height=height,
         wrap=wrap,
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL),
-        bg="#FFFFFF",
-        fg="#000000",
-        insertbackground="#000000",
+        bg=AppConfig.COLOR_INPUT_BG,
+        fg=AppConfig.COLOR_TEXT,
+        insertbackground=AppConfig.COLOR_TEXT,
         relief="solid",
         borderwidth=1,
+        highlightthickness=1,
+        highlightbackground=AppConfig.COLOR_GRID,
+        highlightcolor=AppConfig.COLOR_PRIMARY,
     )
     txt.config(state="disabled")
     return txt
@@ -302,6 +315,8 @@ class BasePage(ttk.Frame, StatusMixin):
     def __init__(self, master, app, **kwargs):
         super().__init__(master, **kwargs)
         self.app = app
+        self._dirty = False
+        self._suppress_dirty_tracking = False
 
     def require_workbook(self) -> bool:
         return self.app.require_workbook()
@@ -317,6 +332,57 @@ class BasePage(ttk.Frame, StatusMixin):
         Override in child page.
         """
         pass
+
+    def has_unsaved_changes(self) -> bool:
+        return bool(getattr(self, "_dirty", False))
+
+    def mark_dirty(self, *_args) -> None:
+        if getattr(self, "_suppress_dirty_tracking", False):
+            return
+        self._dirty = True
+
+    def mark_clean(self) -> None:
+        self._dirty = False
+
+    def track_dirty_vars(self, *variables: tk.Variable) -> None:
+        for variable in variables:
+            variable.trace_add("write", self.mark_dirty)
+
+    def begin_programmatic_update(self) -> None:
+        self._suppress_dirty_tracking = True
+
+    def end_programmatic_update(self, clean: bool = False) -> None:
+        self._suppress_dirty_tracking = False
+        if clean:
+            self.mark_clean()
+
+    def check_record_conflict(
+        self,
+        sheet_name: str,
+        key_name: str,
+        key_value: Any,
+        loaded_updated_on: str,
+    ) -> bool:
+        if not loaded_updated_on or not key_value:
+            return False
+        repo = getattr(self.app, "repo", None)
+        if repo is None:
+            return False
+        current = repo.find_row_by_key_name(sheet_name, key_name, key_value)
+        if current is None:
+            show_warning(
+                "Record Changed",
+                "This record no longer exists in the database. Refresh before saving.",
+            )
+            return True
+        current_updated_on = norm_text(current.get("UpdatedOn"))
+        if current_updated_on and current_updated_on != norm_text(loaded_updated_on):
+            show_warning(
+                "Record Changed",
+                "Someone else changed this record after you opened it. Refresh the page before saving.",
+            )
+            return True
+        return False
 
 
 # ============================================================
@@ -397,9 +463,20 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     root.configure(bg=AppConfig.COLOR_BG)
     root.option_add("*Font", (AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL))
     root.option_add("*Menu.Font", (AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL))
+    root.option_add("*Entry.background", AppConfig.COLOR_INPUT_BG)
+    root.option_add("*Entry.foreground", AppConfig.COLOR_TEXT)
+    root.option_add("*Text.background", AppConfig.COLOR_INPUT_BG)
+    root.option_add("*Text.foreground", AppConfig.COLOR_TEXT)
+    root.option_add("*Listbox.background", AppConfig.COLOR_INPUT_BG)
+    root.option_add("*Listbox.foreground", AppConfig.COLOR_TEXT)
+    root.option_add("*Listbox.selectBackground", AppConfig.COLOR_SELECTION)
+    root.option_add("*Listbox.selectForeground", AppConfig.COLOR_TEXT)
 
     # Base
     style.configure("TFrame", background=AppConfig.COLOR_BG)
+    style.configure("Surface.TFrame", background=AppConfig.COLOR_CARD)
+    style.configure("Topbar.TFrame", background=AppConfig.COLOR_TOPBAR)
+    style.configure("Status.TFrame", background=AppConfig.COLOR_CARD)
     style.configure(
         "TLabel",
         background=AppConfig.COLOR_BG,
@@ -426,8 +503,40 @@ def setup_ttk_styles(root: tk.Tk) -> None:
         foreground=AppConfig.COLOR_TEXT,
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_HERO, "bold"),
     )
+    style.configure(
+        "TopTitle.TLabel",
+        background=AppConfig.COLOR_TOPBAR,
+        foreground=AppConfig.COLOR_TOPBAR_TEXT,
+        font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_TITLE, "bold"),
+    )
+    style.configure(
+        "TopSub.TLabel",
+        background=AppConfig.COLOR_TOPBAR,
+        foreground="#D7E1DE",
+        font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_SMALL),
+    )
+    style.configure(
+        "Status.TLabel",
+        background=AppConfig.COLOR_CARD,
+        foreground=AppConfig.COLOR_MUTED,
+        font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_SMALL),
+        padding=(10, 4),
+    )
 
     # Card frames
+    style.configure(
+        "TLabelframe",
+        background=AppConfig.COLOR_CARD,
+        bordercolor=AppConfig.COLOR_BORDER,
+        borderwidth=1,
+        relief="solid",
+    )
+    style.configure(
+        "TLabelframe.Label",
+        background=AppConfig.COLOR_CARD,
+        foreground=AppConfig.COLOR_TEXT,
+        font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
+    )
     style.configure(
         "Card.TLabelframe",
         background=AppConfig.COLOR_CARD,
@@ -444,8 +553,8 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     style.configure(
         "HomeCard.TLabelframe",
         background=AppConfig.COLOR_CARD,
-        bordercolor=AppConfig.COLOR_GRID,
-        borderwidth=2,
+        bordercolor=AppConfig.COLOR_BORDER,
+        borderwidth=1,
         relief="solid",
     )
     style.configure(
@@ -459,10 +568,11 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     style.configure(
         "TButton",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
-        padding=(6, 4),
-        background=AppConfig.COLOR_PRIMARY,
+        padding=(9, 5),
+        background=AppConfig.COLOR_CARD,
         foreground=AppConfig.COLOR_TEXT,
         borderwidth=1,
+        bordercolor=AppConfig.COLOR_BORDER,
         focusthickness=0,
         relief="solid",
     )
@@ -471,11 +581,37 @@ def setup_ttk_styles(root: tk.Tk) -> None:
         background=[
             ("active", AppConfig.COLOR_HOVER),
             ("pressed", AppConfig.COLOR_SECONDARY),
+            ("disabled", "#EEF1F4"),
         ],
         foreground=[
             ("active", AppConfig.COLOR_TEXT),
             ("pressed", AppConfig.COLOR_TEXT),
+            ("disabled", "#98A2B3"),
         ]
+    )
+    style.configure(
+        "Primary.TButton",
+        font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
+        padding=(10, 5),
+        background=AppConfig.COLOR_PRIMARY,
+        foreground=AppConfig.COLOR_TOPBAR_TEXT,
+        borderwidth=1,
+        bordercolor=AppConfig.COLOR_PRIMARY,
+        focusthickness=0,
+        relief="solid",
+    )
+    style.map(
+        "Primary.TButton",
+        background=[
+            ("active", "#2F6259"),
+            ("pressed", "#183A36"),
+            ("disabled", "#AAB7B3"),
+        ],
+        foreground=[
+            ("active", AppConfig.COLOR_TOPBAR_TEXT),
+            ("pressed", AppConfig.COLOR_TOPBAR_TEXT),
+            ("disabled", "#EEF1F4"),
+        ],
     )
 
     # Flat dashboard metric buttons
@@ -503,11 +639,11 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     style.configure(
         "HomeMetric.TButton",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
-        padding=(10, 8),
+        padding=(12, 10),
         background=AppConfig.COLOR_CARD,
         foreground=AppConfig.COLOR_TEXT,
-        borderwidth=2,
-        bordercolor=AppConfig.COLOR_GRID,
+        borderwidth=1,
+        bordercolor=AppConfig.COLOR_BORDER,
         focusthickness=0,
         relief="solid",
         anchor="center",
@@ -527,40 +663,43 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     # Treeview
     style.configure(
         "Treeview",
-        background="#FFFFFF",
-        fieldbackground="#FFFFFF",
+        background=AppConfig.COLOR_CARD,
+        fieldbackground=AppConfig.COLOR_CARD,
         foreground=AppConfig.COLOR_TEXT,
-        rowheight=23,
+        rowheight=25,
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL),
         bordercolor=AppConfig.COLOR_GRID,
         lightcolor=AppConfig.COLOR_GRID,
         darkcolor=AppConfig.COLOR_GRID,
+        borderwidth=1,
     )
     style.configure(
         "Treeview.Heading",
-        background=AppConfig.COLOR_ACCENT,
-        foreground=AppConfig.COLOR_TEXT,
+        background="#EEF1F4",
+        foreground="#344054",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
         relief="flat",
+        padding=(6, 5),
     )
     style.map(
         "Treeview",
-        background=[("selected", "#EEF1F4")],
+        background=[("selected", AppConfig.COLOR_SELECTION)],
         foreground=[("selected", AppConfig.COLOR_TEXT)]
     )
 
     # Notebook
-    style.configure("TNotebook", background=AppConfig.COLOR_BG, borderwidth=0)
+    style.configure("TNotebook", background=AppConfig.COLOR_BG, borderwidth=0, tabmargins=(0, 4, 0, 0))
     style.configure(
         "TNotebook.Tab",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL, "bold"),
-        padding=(10, 4),
-        background="#F1F3F5",
-        foreground=AppConfig.COLOR_TEXT,
+        padding=(12, 6),
+        background="#E8EDF0",
+        foreground=AppConfig.COLOR_MUTED,
+        borderwidth=1,
     )
     style.map(
         "TNotebook.Tab",
-        background=[("selected", "#FFFFFF")],
+        background=[("selected", AppConfig.COLOR_CARD), ("active", "#F0F4F5")],
         foreground=[("selected", AppConfig.COLOR_TEXT)],
     )
 
@@ -568,18 +707,34 @@ def setup_ttk_styles(root: tk.Tk) -> None:
     style.configure(
         "TEntry",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL),
-        padding=(4, 2),
-        fieldbackground="#FFFFFF",
+        padding=(6, 4),
+        fieldbackground=AppConfig.COLOR_INPUT_BG,
         foreground=AppConfig.COLOR_TEXT,
         bordercolor=AppConfig.COLOR_GRID,
+        lightcolor=AppConfig.COLOR_GRID,
+        darkcolor=AppConfig.COLOR_GRID,
+        insertcolor=AppConfig.COLOR_TEXT,
     )
     style.configure(
         "TCombobox",
         font=(AppConfig.FONT_FAMILY, AppConfig.FONT_SIZE_NORMAL),
-        padding=(4, 2),
-        fieldbackground="#FFFFFF",
+        padding=(6, 4),
+        fieldbackground=AppConfig.COLOR_INPUT_BG,
         foreground=AppConfig.COLOR_TEXT,
         bordercolor=AppConfig.COLOR_GRID,
+        arrowcolor=AppConfig.COLOR_PRIMARY,
+    )
+    style.map(
+        "TEntry",
+        fieldbackground=[("disabled", "#EEF1F4"), ("readonly", "#F8FAFC")],
+        foreground=[("disabled", "#98A2B3")],
+        bordercolor=[("focus", AppConfig.COLOR_PRIMARY)],
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[("disabled", "#EEF1F4"), ("readonly", AppConfig.COLOR_INPUT_BG)],
+        foreground=[("disabled", "#98A2B3")],
+        bordercolor=[("focus", AppConfig.COLOR_PRIMARY)],
     )
 
 

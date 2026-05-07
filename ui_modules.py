@@ -94,6 +94,16 @@ class ModulePage(BasePage):
         # self.product_select_var = tk.StringVar()
 
         self._build_ui()
+        self._loaded_module_updated_on = ""
+        self.track_dirty_vars(
+            self.quote_ref_var,
+            self.module_name_var,
+            self.description_var,
+            self.estimated_hours_var,
+            self.stock_on_hand_var,
+            self.status_var_local,
+        )
+        self.instruction_text.bind("<KeyRelease>", self.mark_dirty, add="+")
 
     # ========================================================
     # UI
@@ -770,6 +780,9 @@ class ModulePage(BasePage):
 
         if not self.require_workbook():
             return
+        if self.has_unsaved_changes():
+            self.set_status("Unsaved module edits. Save or refresh when ready.")
+            return
 
         module_code = getattr(self.app, "selected_module_code", "").strip()
 
@@ -798,12 +811,14 @@ class ModulePage(BasePage):
             self.module_summary_label.config(
                 text=f"📦 {bundle.module.module_name} | Quote: {bundle.module.quote_ref} | Code: {bundle.module.module_code}"
             )
+            self.mark_clean()
             self.set_status(f"Loaded module: {bundle.module.module_code}")
 
         except Exception as exc:
             show_error("Module Refresh Error", str(exc))
 
     def _clear_all_views(self):
+        self.begin_programmatic_update()
         self.module_code_var.set("")
         self.quote_ref_var.set("")
         self.module_name_var.set("")
@@ -821,8 +836,11 @@ class ModulePage(BasePage):
 
         self.clear_task_editor()
         self.clear_component_editor()
+        self._loaded_module_updated_on = ""
+        self.end_programmatic_update(clean=True)
 
     def _load_module_into_form(self, module: ModuleRecord):
+        self.begin_programmatic_update()
         self.module_code_var.set(module.module_code)
         self.quote_ref_var.set(module.quote_ref)
         self.module_name_var.set(module.module_name)
@@ -833,6 +851,8 @@ class ModulePage(BasePage):
 
         self.instruction_text.delete("1.0", tk.END)
         self.instruction_text.insert("1.0", module.instruction_text or "")
+        self._loaded_module_updated_on = norm_text(module.updated_on)
+        self.end_programmatic_update(clean=True)
 
     def _load_tasks(self, tasks: List[TaskRecord]):
         treeview_clear(self.task_tree)
@@ -973,6 +993,13 @@ class ModulePage(BasePage):
             status = self.status_var_local.get().strip() or "Draft"
 
             existing_code = self.module_code_var.get().strip() or None
+            if existing_code and self.check_record_conflict(
+                AppConfig.SHEET_MODULES,
+                "ModuleCode",
+                existing_code,
+                self._loaded_module_updated_on,
+            ):
+                return
 
             new_code = self.app.services.modules.create_or_update_module(
                 quote_ref=quote_ref,
@@ -986,8 +1013,10 @@ class ModulePage(BasePage):
             )
 
             self.app.set_selected_module(new_code)
+            self.mark_clean()
             self.refresh_page()
             self.app.refresh_home_page()
+            self.app.note_local_data_saved()
             self.set_status(f"Module saved: {new_code}")
 
         except Exception as exc:

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+import threading
+import time
 from pathlib import Path
 
 try:
@@ -12,6 +15,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from app_config import AppConfig
+from app_logging import get_logger, log_exception
 from storage import WorkbookManager
 from services import ERPServiceHub
 from reports import ReportService
@@ -34,8 +38,10 @@ class ERPDesktopApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self._save_job = None
-        self._online_refresh_job = None
-        self._online_refresh_in_progress = False
+        self._last_seen_change_id = 0
+        self._last_remote_change_check_ts = 0.0
+        self.current_page_name = ""
+        self.logger = get_logger()
 
         AppConfig.ensure_directories()
         self.workbook_manager = WorkbookManager()
@@ -63,7 +69,7 @@ class ERPDesktopApp:
         # ----------------------------------------------------
         self.services = ERPServiceHub(self.repo)
         self.mailer = MailerService()
-        self.reports = ReportService(self.services, self.mailer)
+        self.reports = ReportService(self.services, self.mailer, app=self)
         self.updater = AppUpdater(self)
 
         # ----------------------------------------------------
@@ -83,10 +89,12 @@ class ERPDesktopApp:
         self._build_pages()
         compact_widget_spacing(self.page_container)
         self.root.protocol("WM_DELETE_WINDOW", self._handle_close)
+        self.root.report_callback_exception = self._handle_tk_exception
+        sys.excepthook = self._handle_unhandled_exception
 
         self.show_page("home")
+        self._initialize_change_tracking()
         self._schedule_startup_update_check()
-        self._schedule_online_refresh(initial=True)
 
     # ========================================================
     # Shell
@@ -96,6 +104,9 @@ class ERPDesktopApp:
         menubar = tk.Menu(self.root)
 
         file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Check for Data Changes", command=self.check_for_data_changes)
+        file_menu.add_command(label="Refresh Data", command=self.refresh_data_when_safe)
+        file_menu.add_separator()
         file_menu.add_command(label="Check for Updates", command=lambda: self.check_for_updates(manual=True))
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.root.destroy)
@@ -116,66 +127,39 @@ class ERPDesktopApp:
         self.menubar = menubar
 
     def _build_shell(self):
-        self.topbar = ttk.Frame(self.root, padding=(8, 5), style="TFrame")
+        self.topbar = ttk.Frame(self.root, padding=(14, 8), style="Topbar.TFrame")
         self.topbar.pack(fill="x")
 
-        left = ttk.Frame(self.topbar)
+        left = ttk.Frame(self.topbar, style="Topbar.TFrame")
         left.pack(side="left", fill="x", expand=True)
 
-        self.top_logo_label = ttk.Label(left)
-        self.top_logo_label.pack(side="left", padx=(0, 6))
+        self.top_logo_label = ttk.Label(left, style="TopTitle.TLabel")
+        self.top_logo_label.pack(side="left", padx=(0, 10))
         self._load_top_logo()
 
         ttk.Label(
             left,
             text="Liquimech Project Management Suite",
-            style="Title.TLabel"
+            style="TopTitle.TLabel"
         ).pack(side="left")
+
+        ttk.Frame(self.root, height=2, style="Surface.TFrame").pack(fill="x")
 
         self.status_bar = ttk.Label(
             self.root,
             textvariable=self.status_var,
-            style="Sub.TLabel",
+            style="Status.TLabel",
             anchor="w"
         )
-        self.status_bar.pack(fill="x", padx=8, pady=(0, 3))
+        self.status_bar.pack(fill="x")
 
-        self.page_container = ttk.Frame(self.root)
+        self.page_container = ttk.Frame(self.root, padding=(10, 10, 10, 8))
         self.page_container.pack(fill="both", expand=True)
 
     def _schedule_startup_update_check(self):
         if not AppConfig.ENABLE_STARTUP_UPDATE_CHECK:
             return
         self.root.after(2000, lambda: self.check_for_updates(manual=False))
-
-    def _schedule_online_refresh(self, initial: bool = False):
-        if not self.workbook_manager.uses_online():
-            return
-        if not AppConfig.ENABLE_ONLINE_AUTO_REFRESH:
-            return
-        if self._online_refresh_job:
-            self.root.after_cancel(self._online_refresh_job)
-            self._online_refresh_job = None
-        delay_ms = 2000 if initial else AppConfig.ONLINE_REFRESH_INTERVAL_MS
-        self._online_refresh_job = self.root.after(delay_ms, self._run_online_refresh)
-
-    def _run_online_refresh(self):
-        self._online_refresh_job = None
-        if not self.workbook_manager.uses_online():
-            return
-        if self._online_refresh_in_progress:
-            self._schedule_online_refresh()
-            return
-
-        self._online_refresh_in_progress = True
-        try:
-            self.repo.reload_cache()
-            self.refresh_visible_pages()
-        except Exception as exc:
-            self.set_status(f"Online refresh warning: {exc}")
-        finally:
-            self._online_refresh_in_progress = False
-            self._schedule_online_refresh()
 
     def _build_pages(self):
         page_classes = [
@@ -229,9 +213,9 @@ class ERPDesktopApp:
 
         try:
             img = Image.open(logo_path)
-            img = img.resize((42, 42))
+            img = img.resize((40, 40))
             self.top_logo_photo = ImageTk.PhotoImage(img)
-            self.top_logo_label.config(image=self.top_logo_photo, background=AppConfig.COLOR_BG)
+            self.top_logo_label.config(image=self.top_logo_photo, background=AppConfig.COLOR_TOPBAR)
         except Exception:
             self.top_logo_label.config(text="")
 
@@ -243,16 +227,25 @@ class ERPDesktopApp:
         if page_name not in self.page_classes:
             raise ValueError(f"Unknown page: {page_name}")
 
+        if not self._confirm_can_leave_current_page(page_name):
+            return
+
         page = self._ensure_page(page_name)
         page.tkraise()
+        self.current_page_name = page_name
 
         try:
+            if page.has_unsaved_changes():
+                self.set_status("Unsaved edits on this page. Save or refresh when ready.")
+                return
+            self.refresh_repo_if_remote_changed()
             if page_name == "home":
                 page.refresh_page()
             else:
                 if self.workbook_manager.has_workbook():
                     page.refresh_page()
         except Exception as exc:
+            log_exception("Page refresh warning", exc)
             self.set_status(f"Page refresh warning: {exc}")
 
     # ========================================================
@@ -263,9 +256,11 @@ class ERPDesktopApp:
         for name in ["home", "parts", "modules", "products", "projects", "jobcards", "completed_jobs", "scheduler", "dependencies"]:
             if name in self.pages and self.pages[name].winfo_ismapped():
                 try:
+                    if self.pages[name].has_unsaved_changes():
+                        continue
                     self.pages[name].refresh_page()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_exception(f"Visible page refresh failed for {name}", exc)
 
     def set_status(self, text: str):
         self.status_var.set(text)
@@ -283,14 +278,133 @@ class ERPDesktopApp:
             try:
                 self.pages["home"].refresh_page()
             except Exception as exc:
+                log_exception("Home refresh warning", exc)
                 self.set_status(f"Home refresh warning: {exc}")
 
     def refresh_all_pages(self):
         for name, page in self.pages.items():
             try:
+                if page.has_unsaved_changes():
+                    continue
                 page.refresh_page()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_exception(f"Page refresh failed for {name}", exc)
+
+    def active_page(self):
+        return self.pages.get(getattr(self, "current_page_name", ""))
+
+    def _initialize_change_tracking(self):
+        if not self.workbook_manager.uses_online():
+            return
+        try:
+            getattr(self.repo, "prune_change_log", lambda _days=90: None)(
+                getattr(AppConfig, "CHANGE_LOG_RETENTION_DAYS", 90)
+            )
+        except Exception as exc:
+            log_exception("Change log pruning failed", exc)
+        try:
+            latest = getattr(self.repo, "get_latest_change_id", lambda: 0)()
+            self._last_seen_change_id = int(latest or 0)
+        except Exception as exc:
+            log_exception("Initial change tracking failed", exc)
+            self._last_seen_change_id = 0
+
+    def check_for_data_changes(self):
+        if not self.workbook_manager.uses_online():
+            self.set_status("Data change checks are only used in online mode.")
+            return False
+        page = self.active_page()
+        if page is not None and page.has_unsaved_changes():
+            self.set_status("Save your edits before checking for remote data changes.")
+            return True
+        self.set_status("Checking for database changes...")
+        threading.Thread(target=self._check_for_data_changes_worker, daemon=True).start()
+        return True
+
+    def _check_for_data_changes_worker(self):
+        try:
+            latest = int(getattr(self.repo, "get_latest_change_id", lambda: 0)() or 0)
+        except Exception as exc:
+            log_exception("Data change check warning", exc)
+            self.root.after(0, lambda exc=exc: self.set_status(f"Data change check warning: {exc}"))
+            return False
+        if latest <= self._last_seen_change_id:
+            self.root.after(0, lambda: self.set_status("No newer database changes found."))
+            return False
+        self.repo.reload_cache()
+        getattr(self.repo, "prefetch_all", lambda: None)()
+        self.root.after(0, lambda latest=latest: self._finish_data_refresh(latest, "Data refreshed from the latest database changes."))
+        return True
+
+    def _finish_data_refresh(self, latest: int, message: str):
+        self.refresh_all_pages()
+        self._last_seen_change_id = int(latest or self._last_seen_change_id)
+        self.set_status(message)
+
+    def refresh_repo_if_remote_changed(self):
+        if not self.workbook_manager.uses_online():
+            return False
+        now = time.monotonic()
+        min_interval = max(1, int(getattr(AppConfig, "ONLINE_CHANGE_CHECK_MIN_SECONDS", 15)))
+        if now - self._last_remote_change_check_ts < min_interval:
+            return False
+        self._last_remote_change_check_ts = now
+        try:
+            latest = int(getattr(self.repo, "get_latest_change_id", lambda: 0)() or 0)
+        except Exception:
+            log_exception("Remote change check failed")
+            return False
+        if latest <= self._last_seen_change_id:
+            return False
+        self.repo.reload_cache()
+        self._last_seen_change_id = latest
+        return True
+
+    def refresh_data_when_safe(self):
+        page = self.active_page()
+        if page is not None and page.has_unsaved_changes():
+            self.set_status("Unsaved edits on this page. Save before refreshing data.")
+            return
+        self.set_status("Refreshing data...")
+        threading.Thread(target=self._refresh_data_worker, daemon=True).start()
+
+    def _refresh_data_worker(self):
+        try:
+            self.repo.reload_cache()
+            getattr(self.repo, "prefetch_all", lambda: None)()
+            latest = getattr(self.repo, "get_latest_change_id", lambda: self._last_seen_change_id)()
+            self.root.after(0, lambda latest=latest: self._finish_data_refresh(latest, "Data refreshed."))
+        except Exception as exc:
+            log_exception("Data refresh warning", exc)
+            self.root.after(0, lambda exc=exc: self.set_status(f"Data refresh warning: {exc}"))
+
+    def note_local_data_saved(self):
+        if not self.workbook_manager.uses_online():
+            return
+        try:
+            latest = getattr(self.repo, "get_latest_change_id", lambda: self._last_seen_change_id)()
+            self._last_seen_change_id = int(latest or self._last_seen_change_id)
+        except Exception as exc:
+            log_exception("Failed to note local data save", exc)
+
+    def _confirm_can_leave_current_page(self, next_page_name: str) -> bool:
+        if next_page_name == getattr(self, "current_page_name", ""):
+            return True
+        page = self.active_page()
+        if page is None or not page.has_unsaved_changes():
+            return True
+        return messagebox.askyesno(
+            "Unsaved Changes",
+            "This page has unsaved edits. Leave this page and keep those edits in place for later?",
+        )
+
+    def _handle_tk_exception(self, exc_type, exc, tb):
+        self.logger.exception("Unhandled Tk callback error", exc_info=(exc_type, exc, tb))
+        self.set_status(f"Unexpected error: {exc}")
+
+    def _handle_unhandled_exception(self, exc_type, exc, tb):
+        self.logger.exception("Unhandled application error", exc_info=(exc_type, exc, tb))
+        sys.__excepthook__(exc_type, exc, tb)
 
     # ========================================================
     # Cross-page shared selections
@@ -356,9 +470,6 @@ class ERPDesktopApp:
         if self._save_job:
             self.root.after_cancel(self._save_job)
             self._save_job = None
-        if self._online_refresh_job:
-            self.root.after_cancel(self._online_refresh_job)
-            self._online_refresh_job = None
         self.root.destroy()
 
 

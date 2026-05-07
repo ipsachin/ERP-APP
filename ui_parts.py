@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from app_config import AppConfig
+from storage import now_str
 from ui_common import BasePage, treeview_clear, show_warning, show_info, show_error
 
 
@@ -42,6 +43,17 @@ class PartsPage(BasePage):
         self.edit_notes_var = tk.StringVar()
         self.parts_rows = []
         self._build_ui()
+        self._loaded_part_updated_on = ""
+        self.track_dirty_vars(
+            self.edit_part_name_var,
+            self.edit_part_number_var,
+            self.edit_qty_var,
+            self.edit_soh_var,
+            self.edit_supplier_var,
+            self.edit_lead_var,
+            self.edit_price_var,
+            self.edit_notes_var,
+        )
 
     def _build_ui(self):
         wrapper = ttk.Frame(self, padding=8)
@@ -286,6 +298,7 @@ class PartsPage(BasePage):
                         "unit_price": unit_price,
                         "source": "Parts",
                         "notes": notes,
+                        "updated_on": norm_text(getattr(p, "updated_on", "")),
                     })
                 return rows
         except Exception:
@@ -312,6 +325,7 @@ class PartsPage(BasePage):
                         "unit_price": unit_price,
                         "source": "Parts",
                         "notes": notes,
+                        "updated_on": norm_text(r.get("UpdatedOn")),
                     })
         except Exception:
             pass
@@ -319,6 +333,9 @@ class PartsPage(BasePage):
         return rows
 
     def refresh_parts(self):
+        if self.has_unsaved_changes():
+            self.set_status("Unsaved part edits. Save or refresh when ready.")
+            return
         treeview_clear(self.parts_tree)
         self.parts_rows = self._collect_parts()
 
@@ -357,6 +374,7 @@ class PartsPage(BasePage):
         row = self._selected_row()
         if not row:
             return
+        self.begin_programmatic_update()
         self.price_var.set(f'{row["unit_price"]:.2f}' if row["unit_price"] else "")
         self.edit_part_name_var.set(row["part_name"])
         self.edit_part_number_var.set(row["part_number"])
@@ -385,6 +403,8 @@ class PartsPage(BasePage):
         self.detail_text.delete("1.0", "end")
         self.detail_text.insert("1.0", "\n".join(lines))
         self.detail_text.configure(state="disabled")
+        self._loaded_part_updated_on = norm_text(row.get("updated_on"))
+        self.end_programmatic_update(clean=True)
 
     def save_selected_price(self):
         self.edit_price_var.set(self.price_var.get())
@@ -411,6 +431,13 @@ class PartsPage(BasePage):
             if not part_name:
                 show_warning("Missing Data", "Part Name is required.")
                 return
+            if self.check_record_conflict(
+                AppConfig.SHEET_COMPONENTS,
+                "ComponentID",
+                comp_id,
+                self._loaded_part_updated_on,
+            ):
+                return
 
             notes = norm_text(self.edit_notes_var.get())
             price = safe_float(self.edit_price_var.get())
@@ -428,7 +455,7 @@ class PartsPage(BasePage):
                 "Notes": notes,
             }
             if "UpdatedOn" in AppConfig.COMPONENT_HEADERS:
-                updates["UpdatedOn"] = ""
+                updates["UpdatedOn"] = now_str()
 
             changed = repo.update_row_by_key_name(AppConfig.SHEET_COMPONENTS, "ComponentID", comp_id, updates)
 
@@ -443,7 +470,9 @@ class PartsPage(BasePage):
                 return
 
             show_info("Part Saved", f"Updated part: {part_name}")
+            self.mark_clean()
             self.refresh_parts()
+            self.app.note_local_data_saved()
         except Exception as exc:
             show_error("Save Error", str(exc))
 

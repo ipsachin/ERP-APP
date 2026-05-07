@@ -132,12 +132,12 @@ class HomePage(BasePage):
         btn_row = ttk.Frame(right)
         btn_row.pack(anchor="e")
 
-        self.create_workbook_btn = ttk.Button(btn_row, text="Create Workbook", command=self.create_workbook)
+        self.create_workbook_btn = ttk.Button(btn_row, text="Create Workbook", command=self.create_workbook, style="Primary.TButton")
         self.create_workbook_btn.pack(side="left", padx=4)
         self.open_workbook_btn = ttk.Button(btn_row, text="Open Workbook", command=self.open_workbook)
         self.open_workbook_btn.pack(side="left", padx=4)
         ttk.Button(btn_row, text="Refresh Dashboard", command=self.refresh_page).pack(side="left", padx=4)
-        ttk.Button(btn_row, text="Open Job Cards Board", command=lambda: self.show_page("jobcards")).pack(side="left", padx=4)
+        ttk.Button(btn_row, text="Open Job Cards Board", command=lambda: self.show_page("jobcards"), style="Primary.TButton").pack(side="left", padx=4)
 
         if not self.app.workbook_manager.uses_local():
             self.create_workbook_btn.state(["disabled"])
@@ -266,7 +266,7 @@ class HomePage(BasePage):
         ttk.Label(create_card, text="Description").grid(row=1, column=0, sticky="w", padx=4, pady=4)
         ttk.Entry(create_card, textvariable=self.create_desc_var).grid(row=1, column=1, columnspan=5, sticky="ew", padx=4, pady=4)
 
-        ttk.Button(create_card, text="Create Now", command=self.quick_create).grid(row=0, column=6, rowspan=2, sticky="ns", padx=8, pady=4)
+        ttk.Button(create_card, text="Create Now", command=self.quick_create, style="Primary.TButton").grid(row=0, column=6, rowspan=2, sticky="ns", padx=8, pady=4)
 
         create_card.columnconfigure(3, weight=1)
         create_card.columnconfigure(5, weight=1)

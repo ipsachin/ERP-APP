@@ -11,6 +11,7 @@ from tkinter import ttk, filedialog
 from typing import Dict, List, Optional, Tuple
 
 from app_config import AppConfig
+from storage import now_str
 from models import (
     ProjectRecord,
     ProjectModuleLinkRecord,
@@ -106,6 +107,18 @@ class ProjectPage(BasePage):
         self.project_select_top_var = tk.StringVar()
 
         self._build_ui()
+        self._loaded_project_updated_on = ""
+        self.track_dirty_vars(
+            self.quote_ref_var,
+            self.project_name_var,
+            self.client_name_var,
+            self.location_var,
+            self.description_var,
+            self.linked_product_var,
+            self.status_var_local,
+            self.start_date_var,
+            self.due_date_var,
+        )
 
     # ========================================================
     # UI
@@ -982,6 +995,7 @@ class ProjectPage(BasePage):
             show_error("Project Refresh Error", str(exc))
 
     def _clear_all_views(self):
+        self.begin_programmatic_update()
         self.project_code_var.set("")
         self.quote_ref_var.set("")
         self.project_name_var.set("")
@@ -1001,8 +1015,11 @@ class ProjectPage(BasePage):
         set_text_readonly(self.summary_text, "")
         self.clear_project_task_editor()
         self.clear_workorder_editor()
+        self._loaded_project_updated_on = ""
+        self.end_programmatic_update(clean=True)
 
     def _load_project_into_form(self, project: ProjectRecord):
+        self.begin_programmatic_update()
         self.project_code_var.set(project.project_code)
         self.quote_ref_var.set(project.quote_ref)
         self.project_name_var.set(project.project_name)
@@ -1013,6 +1030,8 @@ class ProjectPage(BasePage):
         self.status_var_local.set(project.status or "Planned")
         self.start_date_var.set(project.start_date)
         self.due_date_var.set(project.due_date)
+        self._loaded_project_updated_on = norm_text(project.updated_on)
+        self.end_programmatic_update(clean=True)
 
     def _load_project_modules(self, links: List[ProjectModuleLinkRecord]):
         treeview_clear(self.project_modules_tree)
@@ -1210,6 +1229,13 @@ class ProjectPage(BasePage):
             start_date = self.start_date_var.get().strip()
             due_date = self.due_date_var.get().strip()
             existing_code = self.project_code_var.get().strip() or None
+            if existing_code and self.check_record_conflict(
+                AppConfig.SHEET_PROJECTS,
+                "ProjectCode",
+                existing_code,
+                self._loaded_project_updated_on,
+            ):
+                return
 
             new_code = self.app.services.projects.create_or_update_project(
                 quote_ref=quote_ref,
@@ -1225,8 +1251,10 @@ class ProjectPage(BasePage):
             )
 
             self.app.set_selected_project(new_code)
+            self.mark_clean()
             self.refresh_page()
             self.app.refresh_home_page()
+            self.app.note_local_data_saved()
             self.set_status(f"Project saved: {new_code}")
 
         except Exception as exc:
@@ -1409,24 +1437,13 @@ class ProjectPage(BasePage):
                 notes=self.project_module_notes_var.get().strip(),
             )
 
-            # dependency update handled directly against repo through update_row_by_key_name
             self.app.services.repo.update_row_by_key_name(
                 AppConfig.SHEET_PROJECT_MODULES,
                 "LinkID",
                 self.current_project_module_link_id,
                 {
                     "DependencyModuleCode": dep_code,
-                    "UpdatedOn": self.app.services.repo.load_workbook_safe and ""  # harmless placeholder replaced below
-                }
-            )
-            # overwrite UpdatedOn cleanly
-            self.app.services.repo.update_row_by_key_name(
-                AppConfig.SHEET_PROJECT_MODULES,
-                "LinkID",
-                self.current_project_module_link_id,
-                {
-                    "DependencyModuleCode": dep_code,
-                    "UpdatedOn": __import__("storage").now_str(),
+                    "UpdatedOn": now_str(),
                 }
             )
 
@@ -1458,7 +1475,7 @@ class ProjectPage(BasePage):
                 self.current_project_module_link_id,
                 {
                     "DependencyModuleCode": dep_code,
-                    "UpdatedOn": __import__("storage").now_str(),
+                    "UpdatedOn": now_str(),
                 }
             )
             self.refresh_page()
@@ -1596,7 +1613,7 @@ class ProjectPage(BasePage):
                     "Department": self.project_task_department_var.get().strip(),
                     "EstimatedHours": Validators.parse_float(self.project_task_hours_var.get(), "Hours", default=0.0),
                     "DependencyTaskID": dep_id,
-                    "UpdatedOn": __import__("storage").now_str(),
+                    "UpdatedOn": now_str(),
                 }
             )
 
@@ -2275,6 +2292,9 @@ def _patched_load_order_tracker(self, bundle):
 def _patched_refresh_page(self):
     if not self.require_workbook():
         return
+    if self.has_unsaved_changes():
+        self.set_status("Unsaved project edits. Save or refresh when ready.")
+        return
     self.refresh_project_selector()
     project_code = getattr(self.app, 'selected_project_code', '').strip()
     if not project_code:
@@ -2350,6 +2370,7 @@ def _patched_refresh_page(self):
         except Exception:
             pass
         self.project_summary_label.config(text=f"📦 {bundle.project.project_name} | Quote: {bundle.project.quote_ref} | Client: {bundle.project.client_name} | Order Code: {bundle.project.project_code}")
+        self.mark_clean()
         self.set_status(f"Loaded live order: {bundle.project.project_code}")
     except Exception as exc:
         show_error('Project Refresh Error', str(exc))

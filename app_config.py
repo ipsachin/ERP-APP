@@ -55,24 +55,29 @@ class AppConfig:
     GITHUB_RELEASE_ASSET_NAME = "LiquimechERP-Setup.exe"
     ENABLE_STARTUP_UPDATE_CHECK = True
     GITHUB_RELEASE_CHECK_INTERVAL_SECONDS = 86400
-    ENABLE_ONLINE_AUTO_REFRESH = False
-    ONLINE_REFRESH_INTERVAL_MS = 5000
+    ONLINE_CHANGE_CHECK_MIN_SECONDS = 15
+    CHANGE_LOG_RETENTION_DAYS = 90
+    MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
     # --------------------------------------------------------
     # Theme / UI
     # --------------------------------------------------------
 
-    COLOR_BG = "#FAFAFA"           # overall app background
-    COLOR_CARD = "#FFFFFF"         # white panels
-    COLOR_TEXT = "#2F3A45"         # main text
-    COLOR_MUTED = "#7A8591"        # softer text
-    COLOR_PRIMARY = "#E9ECEF"      # light grey button
-    COLOR_SECONDARY = "#F4F6F8"    # soft grey fill
-    COLOR_ACCENT = "#D9DDE2"       # table header grey
-    COLOR_ACCENT_SOFT = "#F7F8FA"  # light tint
-    COLOR_GRID = "#E6E9ED"         # borders
-    COLOR_BORDER = "#E3E6EA"
-    COLOR_HOVER = "#F3F5F7"
+    COLOR_BG = "#F4F6F7"           # overall app background
+    COLOR_CARD = "#FFFFFF"         # panels and table body
+    COLOR_TEXT = "#1F2933"         # main text
+    COLOR_MUTED = "#667085"        # softer text
+    COLOR_PRIMARY = "#244E47"      # primary action / brand green
+    COLOR_SECONDARY = "#EEF3F1"    # soft green-grey fill
+    COLOR_ACCENT = "#B88A44"       # restrained warm accent
+    COLOR_ACCENT_SOFT = "#F7F4EF"  # warm tint for highlights
+    COLOR_GRID = "#D8DEE4"         # borders
+    COLOR_BORDER = "#CCD4DC"
+    COLOR_HOVER = "#E7ECEF"
+    COLOR_TOPBAR = "#183A36"
+    COLOR_TOPBAR_TEXT = "#F8FAFC"
+    COLOR_INPUT_BG = "#FFFFFF"
+    COLOR_SELECTION = "#DDE8E5"
     COLOR_SUCCESS = "#22C55E"
     COLOR_DANGER = "#EF4444"
 
