@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 from types import SimpleNamespace
+import csv
+import json
 
 
 
@@ -2341,6 +2343,208 @@ class SchedulerService(BaseService):
         return blockers
 
 
+class WorkspaceToolsService(BaseService):
+    SEARCH_SHEETS = [
+        AppConfig.SHEET_PARTS,
+        AppConfig.SHEET_MODULES,
+        AppConfig.SHEET_PRODUCTS,
+        AppConfig.SHEET_PROJECTS,
+        AppConfig.SHEET_WORKORDERS,
+        AppConfig.SHEET_DOCUMENTS,
+        AppConfig.SHEET_PRODUCT_DOCUMENTS,
+        AppConfig.SHEET_PROJECT_DOCUMENTS,
+    ]
+
+    LABELS = {
+        AppConfig.SHEET_PARTS: "Part",
+        AppConfig.SHEET_MODULES: "Assembly",
+        AppConfig.SHEET_PRODUCTS: "Product",
+        AppConfig.SHEET_PROJECTS: "Live Order",
+        AppConfig.SHEET_WORKORDERS: "Work Order",
+        AppConfig.SHEET_DOCUMENTS: "Assembly Document",
+        AppConfig.SHEET_PRODUCT_DOCUMENTS: "Product Document",
+        AppConfig.SHEET_PROJECT_DOCUMENTS: "Project Document",
+    }
+
+    PRIMARY_FIELDS = {
+        AppConfig.SHEET_PARTS: ("PartID", "PartName", "PartNumber"),
+        AppConfig.SHEET_MODULES: ("ModuleCode", "ModuleName", "QuoteRef"),
+        AppConfig.SHEET_PRODUCTS: ("ProductCode", "ProductName", "QuoteRef"),
+        AppConfig.SHEET_PROJECTS: ("ProjectCode", "ProjectName", "QuoteRef"),
+        AppConfig.SHEET_WORKORDERS: ("WorkOrderID", "WorkOrderName", "OwnerCode"),
+        AppConfig.SHEET_DOCUMENTS: ("DocID", "DocName", "OwnerCode"),
+        AppConfig.SHEET_PRODUCT_DOCUMENTS: ("DocID", "DocName", "ProductCode"),
+        AppConfig.SHEET_PROJECT_DOCUMENTS: ("DocID", "DocName", "ProjectCode"),
+    }
+
+    FILTERS_PATH = AppConfig.WORKSPACE_DIR / "saved_filters.json"
+
+    def global_search(self, query: str, limit: int = 100, sheet_name: str = "") -> List[Dict[str, Any]]:
+        self._require_workbook()
+        q = norm_text(query).lower()
+        if not q:
+            return []
+        sheets = [sheet_name] if sheet_name else self.SEARCH_SHEETS
+        results: List[Dict[str, Any]] = []
+        for sheet in sheets:
+            if sheet not in AppConfig.SHEET_HEADERS:
+                continue
+            try:
+                rows = self.repo.list_dicts(sheet)
+            except Exception:
+                continue
+            headers = AppConfig.SHEET_HEADERS.get(sheet, [])
+            key_field = headers[0] if headers else ""
+            title_field = self.PRIMARY_FIELDS.get(sheet, (key_field, "", ""))[1]
+            context_fields = self.PRIMARY_FIELDS.get(sheet, (key_field, "", ""))[2:]
+            for row in rows:
+                haystack = " ".join(norm_text(row.get(header)) for header in headers).lower()
+                if q not in haystack:
+                    continue
+                key_value = norm_text(row.get(key_field))
+                title = norm_text(row.get(title_field)) or key_value
+                context = " | ".join(norm_text(row.get(field)) for field in context_fields if norm_text(row.get(field)))
+                results.append({
+                    "Type": self.LABELS.get(sheet, sheet),
+                    "Sheet": sheet,
+                    "KeyField": key_field,
+                    "Key": key_value,
+                    "Title": title,
+                    "Context": context,
+                    "UpdatedOn": norm_text(row.get("UpdatedOn") or row.get("AddedOn") or row.get("CreatedOn")),
+                })
+                if len(results) >= limit:
+                    return results
+        return results
+
+    def recent_activity(self, limit: int = 50) -> List[Dict[str, Any]]:
+        list_changes = getattr(self.repo, "list_changes_since", None)
+        if not callable(list_changes):
+            return []
+        rows = list_changes(0)
+        rows = sorted(rows or [], key=lambda r: int(r.get("id") or 0), reverse=True)
+        return rows[:limit]
+
+    def audit_history(self, table_or_sheet: str, record_key: str, limit: int = 100) -> List[Dict[str, Any]]:
+        list_changes = getattr(self.repo, "list_changes_since", None)
+        if not callable(list_changes):
+            return []
+        table_or_sheet = norm_text(table_or_sheet)
+        table_name = table_or_sheet
+        if table_or_sheet in AppConfig.SHEET_HEADERS and hasattr(self.repo, "get_table_name"):
+            try:
+                table_name = self.repo.get_table_name(table_or_sheet)
+            except Exception:
+                table_name = table_or_sheet
+        record_key = norm_text(record_key)
+        rows = []
+        for row in list_changes(0) or []:
+            if norm_text(row.get("table_name")) != table_name:
+                continue
+            if record_key and norm_text(row.get("record_key")) != record_key:
+                continue
+            rows.append(row)
+        return sorted(rows, key=lambda r: int(r.get("id") or 0), reverse=True)[:limit]
+
+    def _load_saved_filters(self) -> List[Dict[str, str]]:
+        try:
+            if self.FILTERS_PATH.exists():
+                data = json.loads(self.FILTERS_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return [dict(item) for item in data if isinstance(item, dict)]
+        except Exception:
+            return []
+        return []
+
+    def list_saved_filters(self) -> List[Dict[str, str]]:
+        return self._load_saved_filters()
+
+    def save_filter(self, name: str, query: str, sheet_name: str = "") -> None:
+        name = norm_text(name)
+        query = norm_text(query)
+        if not name or not query:
+            raise ValueError("Filter name and query are required.")
+        AppConfig.ensure_directories()
+        filters = [f for f in self._load_saved_filters() if norm_text(f.get("name")).lower() != name.lower()]
+        filters.append({"name": name, "query": query, "sheet": norm_text(sheet_name), "updated_on": now_str()})
+        self.FILTERS_PATH.write_text(json.dumps(filters, indent=2), encoding="utf-8")
+
+    def delete_filter(self, name: str) -> None:
+        filters = [f for f in self._load_saved_filters() if norm_text(f.get("name")) != norm_text(name)]
+        AppConfig.ensure_directories()
+        self.FILTERS_PATH.write_text(json.dumps(filters, indent=2), encoding="utf-8")
+
+    def export_sheet_csv(self, sheet_name: str, target_path: str) -> int:
+        self._require_workbook()
+        headers = self.repo.get_sheet_headers(sheet_name)
+        rows = self.repo.list_dicts(sheet_name)
+        with open(target_path, "w", newline="", encoding="utf-8-sig") as fh:
+            writer = csv.DictWriter(fh, fieldnames=headers, extrasaction="ignore")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({header: row.get(header, "") for header in headers})
+        return len(rows)
+
+    def import_sheet_csv(self, sheet_name: str, source_path: str) -> int:
+        self._require_workbook()
+        headers = self.repo.get_sheet_headers(sheet_name)
+        key_name = headers[0]
+        imported = 0
+        with open(source_path, "r", newline="", encoding="utf-8-sig") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames:
+                raise ValueError("CSV has no header row.")
+            missing = [header for header in headers if header not in reader.fieldnames]
+            if missing:
+                raise ValueError(f"CSV is missing required columns: {', '.join(missing)}")
+            for row in reader:
+                clean = {header: row.get(header, "") for header in headers}
+                if not norm_text(clean.get(key_name)):
+                    continue
+                self.repo.upsert_dict(sheet_name, key_name, clean)
+                imported += 1
+        return imported
+
+    def document_metadata(self, sheet_name: str, record_id: str, fallback_path: str = "") -> Dict[str, Any]:
+        blob_getter = getattr(self.repo, "get_document_blob", None)
+        if callable(blob_getter):
+            try:
+                blob = blob_getter(sheet_name, record_id)
+                if blob:
+                    return {
+                        "FileName": blob.get("file_name", ""),
+                        "OriginalPath": blob.get("original_path", ""),
+                        "ContentType": blob.get("content_type", ""),
+                        "FileSize": blob.get("file_size", 0),
+                        "CreatedOn": blob.get("created_on", ""),
+                        "UpdatedOn": blob.get("updated_on", ""),
+                        "Storage": "Database",
+                    }
+            except Exception:
+                pass
+        path = Path(fallback_path) if fallback_path else None
+        if path and path.exists():
+            stat = path.stat()
+            return {
+                "FileName": path.name,
+                "OriginalPath": str(path),
+                "ContentType": "",
+                "FileSize": stat.st_size,
+                "CreatedOn": datetime.fromtimestamp(stat.st_ctime).strftime("%Y-%m-%d %H:%M:%S"),
+                "UpdatedOn": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "Storage": "File",
+            }
+        return {
+            "FileName": Path(fallback_path).name if fallback_path else "",
+            "OriginalPath": fallback_path,
+            "ContentType": "",
+            "FileSize": "",
+            "CreatedOn": "",
+            "UpdatedOn": "",
+            "Storage": "Missing",
+        }
+
+
 # ============================================================
 # Facade for all services
 # ============================================================
@@ -2361,6 +2565,7 @@ class ERPServiceHub:
         self.projects = ProjectService(repo)
         self.completed_jobs = self.projects
         self.scheduler = SchedulerService(repo)
+        self.tools = WorkspaceToolsService(repo)
 
 # ============================================================
 # PATCH: product direct parts + live order auto tracker helpers

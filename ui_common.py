@@ -340,9 +340,15 @@ class BasePage(ttk.Frame, StatusMixin):
         if getattr(self, "_suppress_dirty_tracking", False):
             return
         self._dirty = True
+        updater = getattr(self.app, "update_dirty_indicator", None)
+        if callable(updater):
+            updater()
 
     def mark_clean(self) -> None:
         self._dirty = False
+        updater = getattr(self.app, "update_dirty_indicator", None)
+        if callable(updater):
+            updater()
 
     def track_dirty_vars(self, *variables: tk.Variable) -> None:
         for variable in variables:
@@ -377,10 +383,30 @@ class BasePage(ttk.Frame, StatusMixin):
             return True
         current_updated_on = norm_text(current.get("UpdatedOn"))
         if current_updated_on and current_updated_on != norm_text(loaded_updated_on):
-            show_warning(
+            changed_fields = []
+            for key in sorted(current.keys()):
+                value = norm_text(current.get(key))
+                if key in {"UpdatedOn", "CreatedOn"}:
+                    continue
+                if value:
+                    changed_fields.append(f"{key}: {value}")
+                if len(changed_fields) >= 12:
+                    break
+            detail = "\n".join(changed_fields) or "The database record has a newer timestamp."
+            decision = messagebox.askyesnocancel(
                 "Record Changed",
-                "Someone else changed this record after you opened it. Refresh the page before saving.",
+                "Someone else changed this record after you opened it. Refresh the page before saving.\n\n"
+                f"Database version:\n{detail}\n\n"
+                "Yes: refresh this page\nNo: overwrite with your current form values\nCancel: keep editing",
             )
+            if decision is True:
+                try:
+                    self.refresh_page()
+                except Exception:
+                    pass
+                return True
+            if decision is False:
+                return False
             return True
         return False
 

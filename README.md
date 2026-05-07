@@ -16,6 +16,7 @@ The app manages the main records used across Liquimech projects:
 - work orders and completed jobs
 - document attachments
 - PDF reports and email workflows
+- global search, saved views, audit/activity lookup, CSV import/export, and health checks
 
 The first screen is the operational dashboard. The primary navigation opens the module, product, project, parts, scheduler, job-card, completed-job, and report workflows.
 
@@ -37,7 +38,7 @@ Direct PostgreSQL access is not a desktop runtime mode. The desktop app should t
 | `main.py` | Application entry point, root window, navigation, online refresh controls, and app-level services. |
 | `app_config.py` | Runtime constants, environment loading, backend selection, updater settings, and operational limits. |
 | `storage.py` | Repository adapters for workbook, PostgreSQL migration helpers, and PostgREST-backed online mode. |
-| `services.py` | Domain service layer for modules, products, projects, dependencies, documents, and job records. |
+| `services.py` | Domain service layer for modules, products, projects, dependencies, documents, job records, and workspace tools. |
 | `reports.py` | PDF generation and email/report orchestration. |
 | `ui_common.py` | Shared UI primitives, page base class, dirty-state helpers, and common widgets. |
 | `ui_modules.py` | Assembly/module management UI. |
@@ -47,7 +48,7 @@ Direct PostgreSQL access is not a desktop runtime mode. The desktop app should t
 | `sql/postgres_schema.sql` | PostgreSQL schema, indexes, document blob table, and app change-log triggers. |
 | `scripts/` | Migration, validation, health-check, and utility scripts. |
 | `assets/` | Shipped images and UI assets. |
-| `workspace/` | Runtime data, exports, temp files, and local workbook/document folders. |
+| `workspace/` | Runtime data, saved views, exports, temp files, and local workbook/document folders. |
 | `Liquimech ERP.spec` | PyInstaller release build configuration. |
 | `installer.iss` | Windows Inno Setup installer definition. |
 
@@ -142,6 +143,26 @@ Attachment bytes are stored in `document_blobs`. Document rows reference databas
 
 Online change detection uses `app_change_log`. PostgreSQL triggers write to this table when app tables are inserted, updated, or deleted.
 
+## Workspace Tools
+
+The desktop shell exposes shared productivity tools from the `File` and `Help` menus.
+
+| Tool | Menu | Purpose |
+| --- | --- | --- |
+| Global Search | `File > Global Search` | Search across parts, assemblies, products, live orders, work orders, and document records. |
+| Saved Views | `File > Saved Views` | Save and reopen common global-search queries. Saved views live in `workspace/saved_filters.json`. |
+| Recent Activity | `File > Recent Activity` | Show recent database changes from `app_change_log` when running online. |
+| Audit History | `File > Audit History` | Show change-log entries for a selected table and record key. Search results also include an Audit button. |
+| CSV Export | `File > Export Table to CSV` | Export one app table using the current sheet/table headers. |
+| CSV Import | `File > Import Table from CSV` | Upsert rows into one app table from a CSV with matching headers. |
+| Health / Sync Status | `Help > Health / Sync Status` | Show backend, connection, active page, unsaved-edit state, latest change ID, and log path. |
+
+Global Search can also be opened from the dashboard header. Search results can open assemblies, products, live orders, parts, and job-card related records.
+
+CSV import uses the first column of the selected sheet as the record key. Existing rows with the same key are updated; new keys are inserted. Use a backup or staging database before large imports.
+
+Document panels for assemblies, products, and projects include `File Info`. In online mode this reads metadata from `document_blobs`; in local mode it falls back to the local file path when available.
+
 ## Online Deployment
 
 The online architecture is:
@@ -223,11 +244,12 @@ The app does not periodically overwrite the active screen. That avoids clobberin
 Online mode uses a more deliberate refresh model:
 
 - pages track whether the current form has unsaved edits
+- the status strip shows an unsaved-edits indicator for the active page
 - navigation warns before leaving a dirty page
 - manual refresh checks for unsaved edits before reloading data
 - online change checks read `app_change_log` so the app can detect remote updates without full-table scans
 
-If a page reports that remote data has changed, save or discard local edits before refreshing that page.
+If a page reports that remote data has changed, the conflict dialog lets the user refresh the page, overwrite with the current form values, or cancel and keep editing.
 
 The refresh throttle is configured by `ONLINE_CHANGE_CHECK_MIN_SECONDS` in `app_config.py`.
 
@@ -242,6 +264,12 @@ workspace/temp/liquimech_erp.log
 Attachment uploads are limited by `MAX_ATTACHMENT_BYTES` in `app_config.py`. The current default is 25 MB.
 
 Change-log retention is configured by `CHANGE_LOG_RETENTION_DAYS`. The online repository can prune old `app_change_log` records during normal operation.
+
+Saved global-search views are written to:
+
+```text
+workspace/saved_filters.json
+```
 
 When applying schema changes to a live database:
 
@@ -371,6 +399,13 @@ Attachments fail to upload:
 - confirm the source file exists
 - confirm the API role can read and write `document_blobs`
 
+CSV import fails:
+
+- confirm the CSV has a header row
+- confirm all expected columns for the selected table are present
+- confirm key values in the first column are populated
+- use CSV exported from the same table as the safest template
+
 Old clients fail after migration:
 
 - check trigger permissions for `app_change_log`
@@ -398,6 +433,7 @@ Do not track:
 - `installer/`
 - `.DS_Store`
 - generated runtime files under `workspace/exports/`, `workspace/temp/`, and document subfolders
+- local user state such as `workspace/saved_filters.json` unless a shared default view set is intentionally being added
 
 ## Maintenance Guidelines
 

@@ -666,6 +666,7 @@ class ModulePage(BasePage):
         btn_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(btn_row, text="Add File", command=self.add_document).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(btn_row, text="Open Selected", command=self.open_selected_document).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(btn_row, text="File Info", command=self.show_selected_document_info).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(btn_row, text="Delete Selected", command=self.delete_selected_document).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(btn_row, text="Clear Fields", command=self.clear_document_editor).pack(side="left", fill="x", expand=True, padx=2)
 
@@ -1485,6 +1486,31 @@ class ModulePage(BasePage):
             open_file_with_default_app(str(file_path))
         except Exception as exc:
             show_error("Open Document Error", str(exc))
+
+    def show_selected_document_info(self):
+        doc_id, file_path = self._get_selected_document_info()
+        if not doc_id:
+            show_warning("No Selection", "Select a document first.")
+            return
+        try:
+            meta = self.app.services.tools.document_metadata(AppConfig.SHEET_DOCUMENTS, doc_id, str(file_path))
+            size = meta.get("FileSize", "")
+            if isinstance(size, (int, float)):
+                size = f"{size / 1024:.1f} KB"
+            show_info(
+                "Document Info",
+                "\n".join([
+                    f"File: {meta.get('FileName', '')}",
+                    f"Storage: {meta.get('Storage', '')}",
+                    f"Type: {meta.get('ContentType', '')}",
+                    f"Size: {size}",
+                    f"Created: {meta.get('CreatedOn', '')}",
+                    f"Updated: {meta.get('UpdatedOn', '')}",
+                    f"Path: {meta.get('OriginalPath', '')}",
+                ]),
+            )
+        except Exception as exc:
+            show_error("Document Info Error", str(exc))
 
     def delete_selected_document(self):
         if not self.require_workbook():

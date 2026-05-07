@@ -12,7 +12,7 @@ except ImportError:
     ImageTk = None
 
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog, simpledialog
 
 from app_config import AppConfig
 from app_logging import get_logger, log_exception
@@ -104,8 +104,16 @@ class ERPDesktopApp:
         menubar = tk.Menu(self.root)
 
         file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Global Search", command=self.show_global_search)
+        file_menu.add_command(label="Saved Views", command=self.show_saved_filters)
+        file_menu.add_command(label="Recent Activity", command=self.show_activity_feed)
+        file_menu.add_command(label="Audit History", command=self.show_audit_history)
+        file_menu.add_separator()
         file_menu.add_command(label="Check for Data Changes", command=self.check_for_data_changes)
         file_menu.add_command(label="Refresh Data", command=self.refresh_data_when_safe)
+        file_menu.add_separator()
+        file_menu.add_command(label="Export Table to CSV", command=self.export_table_csv)
+        file_menu.add_command(label="Import Table from CSV", command=self.import_table_csv)
         file_menu.add_separator()
         file_menu.add_command(label="Check for Updates", command=lambda: self.check_for_updates(manual=True))
         file_menu.add_separator()
@@ -113,6 +121,7 @@ class ERPDesktopApp:
         menubar.add_cascade(label="File", menu=file_menu)
 
         help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label="Health / Sync Status", command=self.show_health_panel)
         help_menu.add_command(label="Check for Updates", command=lambda: self.check_for_updates(manual=True))
         help_menu.add_command(
             label="About",
@@ -145,13 +154,25 @@ class ERPDesktopApp:
 
         ttk.Frame(self.root, height=2, style="Surface.TFrame").pack(fill="x")
 
+        status_frame = ttk.Frame(self.root, style="Status.TFrame")
+        status_frame.pack(fill="x")
+
         self.status_bar = ttk.Label(
-            self.root,
+            status_frame,
             textvariable=self.status_var,
             style="Status.TLabel",
             anchor="w"
         )
-        self.status_bar.pack(fill="x")
+        self.status_bar.pack(side="left", fill="x", expand=True)
+
+        self.dirty_status_var = tk.StringVar(value="")
+        self.dirty_status_label = ttk.Label(
+            status_frame,
+            textvariable=self.dirty_status_var,
+            style="Status.TLabel",
+            anchor="e",
+        )
+        self.dirty_status_label.pack(side="right")
 
         self.page_container = ttk.Frame(self.root, padding=(10, 10, 10, 8))
         self.page_container.pack(fill="both", expand=True)
@@ -264,6 +285,13 @@ class ERPDesktopApp:
 
     def set_status(self, text: str):
         self.status_var.set(text)
+
+    def update_dirty_indicator(self):
+        page = self.active_page()
+        if page is not None and page.has_unsaved_changes():
+            self.dirty_status_var.set("Unsaved edits")
+        else:
+            self.dirty_status_var.set("")
 
     def check_for_updates(self, manual: bool = True):
         self.updater.check_for_updates(manual=manual)
@@ -405,6 +433,225 @@ class ERPDesktopApp:
     def _handle_unhandled_exception(self, exc_type, exc, tb):
         self.logger.exception("Unhandled application error", exc_info=(exc_type, exc, tb))
         sys.__excepthook__(exc_type, exc, tb)
+
+    # ========================================================
+    # Workspace tools
+    # ========================================================
+
+    def _sheet_choice(self, title: str) -> str:
+        labels = [f"{idx + 1}. {name}" for idx, name in enumerate(AppConfig.ALL_SHEETS)]
+        choice = simpledialog.askinteger(
+            title,
+            "Choose a table:\n\n" + "\n".join(labels),
+            minvalue=1,
+            maxvalue=len(AppConfig.ALL_SHEETS),
+        )
+        return AppConfig.ALL_SHEETS[choice - 1] if choice else ""
+
+    def show_global_search(self, initial_query: str = "", initial_sheet: str = ""):
+        if not self.require_workbook():
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Global Search")
+        dialog.geometry("980x520")
+        dialog.transient(self.root)
+
+        query_var = tk.StringVar(value=initial_query)
+        sheet_var = tk.StringVar(value=initial_sheet)
+        result_rows = []
+
+        top = ttk.Frame(dialog, padding=10)
+        top.pack(fill="x")
+        ttk.Label(top, text="Search").pack(side="left")
+        entry = ttk.Entry(top, textvariable=query_var, width=42)
+        entry.pack(side="left", padx=8)
+        ttk.Label(top, text="In").pack(side="left")
+        ttk.Combobox(top, textvariable=sheet_var, values=[""] + list(AppConfig.ALL_SHEETS), state="readonly", width=24).pack(side="left", padx=8)
+
+        cols = ("Type", "Key", "Title", "Context", "UpdatedOn")
+        tree = ttk.Treeview(dialog, columns=cols, show="headings")
+        for col, width in [("Type", 150), ("Key", 230), ("Title", 230), ("Context", 240), ("UpdatedOn", 140)]:
+            tree.heading(col, text=col)
+            tree.column(col, width=width, anchor="w")
+        tree.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        def run_search():
+            nonlocal result_rows
+            for item in tree.get_children():
+                tree.delete(item)
+            try:
+                result_rows = self.services.tools.global_search(query_var.get(), sheet_name=sheet_var.get())
+                for idx, row in enumerate(result_rows):
+                    tree.insert("", "end", iid=str(idx), values=(row["Type"], row["Key"], row["Title"], row["Context"], row["UpdatedOn"]))
+                self.set_status(f"Search found {len(result_rows)} result(s).")
+            except Exception as exc:
+                messagebox.showerror("Search Error", str(exc), parent=dialog)
+
+        def selected_row():
+            sel = tree.selection()
+            return result_rows[int(sel[0])] if sel else None
+
+        def open_selected():
+            row = selected_row()
+            if not row:
+                return
+            self._open_search_result(row)
+            dialog.destroy()
+
+        def show_audit():
+            row = selected_row()
+            if row:
+                self.show_audit_history(row["Sheet"], row["Key"])
+
+        def save_view():
+            name = simpledialog.askstring("Save View", "View name:", parent=dialog)
+            if not name:
+                return
+            try:
+                self.services.tools.save_filter(name, query_var.get(), sheet_var.get())
+                self.set_status(f"Saved view: {name}")
+            except Exception as exc:
+                messagebox.showerror("Save View Error", str(exc), parent=dialog)
+
+        ttk.Button(top, text="Search", command=run_search, style="Primary.TButton").pack(side="left", padx=4)
+        ttk.Button(top, text="Open", command=open_selected).pack(side="left", padx=4)
+        ttk.Button(top, text="Audit", command=show_audit).pack(side="left", padx=4)
+        ttk.Button(top, text="Save View", command=save_view).pack(side="left", padx=4)
+        entry.bind("<Return>", lambda _e: run_search())
+        tree.bind("<Double-1>", lambda _e: open_selected())
+        entry.focus_set()
+        if initial_query:
+            run_search()
+
+    def _open_search_result(self, row: dict):
+        sheet = row.get("Sheet")
+        key = row.get("Key", "")
+        if sheet == AppConfig.SHEET_MODULES:
+            self.open_module_page(key)
+        elif sheet == AppConfig.SHEET_PRODUCTS:
+            self.open_product_page(key)
+        elif sheet == AppConfig.SHEET_PROJECTS:
+            self.open_project_page(key)
+        elif sheet == AppConfig.SHEET_PARTS:
+            self.show_page("parts")
+        elif sheet == AppConfig.SHEET_WORKORDERS:
+            self.show_page("jobcards")
+        else:
+            self.show_page("home")
+
+    def show_saved_filters(self):
+        filters = self.services.tools.list_saved_filters()
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Saved Views")
+        dialog.geometry("760x380")
+        dialog.transient(self.root)
+        cols = ("Name", "Query", "Table", "UpdatedOn")
+        tree = ttk.Treeview(dialog, columns=cols, show="headings")
+        for col, width in [("Name", 180), ("Query", 260), ("Table", 170), ("UpdatedOn", 130)]:
+            tree.heading(col, text=col)
+            tree.column(col, width=width, anchor="w")
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+        for idx, row in enumerate(filters):
+            tree.insert("", "end", iid=str(idx), values=(row.get("name", ""), row.get("query", ""), row.get("sheet", ""), row.get("updated_on", "")))
+
+        btns = ttk.Frame(dialog, padding=(10, 0, 10, 10))
+        btns.pack(fill="x")
+
+        def open_filter():
+            sel = tree.selection()
+            if not sel:
+                return
+            row = filters[int(sel[0])]
+            dialog.destroy()
+            self.show_global_search(row.get("query", ""), row.get("sheet", ""))
+
+        def delete_filter():
+            sel = tree.selection()
+            if not sel:
+                return
+            self.services.tools.delete_filter(filters[int(sel[0])].get("name", ""))
+            dialog.destroy()
+            self.show_saved_filters()
+
+        ttk.Button(btns, text="Open View", command=open_filter, style="Primary.TButton").pack(side="left")
+        ttk.Button(btns, text="Delete View", command=delete_filter).pack(side="left", padx=6)
+        tree.bind("<Double-1>", lambda _e: open_filter())
+
+    def show_audit_history(self, sheet_name: str = "", record_key: str = ""):
+        if not sheet_name:
+            sheet_name = self._sheet_choice("Audit History")
+        if not sheet_name:
+            return
+        if not record_key:
+            record_key = simpledialog.askstring("Audit History", "Record key:", parent=self.root) or ""
+        rows = self.services.tools.audit_history(sheet_name, record_key)
+        self._show_change_rows("Audit History", rows)
+
+    def show_activity_feed(self):
+        rows = self.services.tools.recent_activity()
+        self._show_change_rows("Recent Database Activity", rows)
+
+    def _show_change_rows(self, title: str, rows):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.geometry("760x420")
+        cols = ("ID", "Action", "Table", "Record", "ChangedAt")
+        tree = ttk.Treeview(dialog, columns=cols, show="headings")
+        for col, width in [("ID", 70), ("Action", 100), ("Table", 180), ("Record", 220), ("ChangedAt", 170)]:
+            tree.heading(col, text=col)
+            tree.column(col, width=width, anchor="w")
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+        for row in rows:
+            tree.insert("", "end", values=(row.get("id", ""), row.get("action", ""), row.get("table_name", ""), row.get("record_key", ""), row.get("changed_at", "")))
+
+    def export_table_csv(self):
+        sheet_name = self._sheet_choice("Export Table")
+        if not sheet_name:
+            return
+        path = filedialog.asksaveasfilename(title="Export CSV", defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            count = self.services.tools.export_sheet_csv(sheet_name, path)
+            self.set_status(f"Exported {count} row(s) from {sheet_name}.")
+        except Exception as exc:
+            messagebox.showerror("Export Error", str(exc))
+
+    def import_table_csv(self):
+        sheet_name = self._sheet_choice("Import Table")
+        if not sheet_name:
+            return
+        if not messagebox.askyesno("Import CSV", f"Import rows into {sheet_name}? Existing rows with the same key will be updated."):
+            return
+        path = filedialog.askopenfilename(title="Import CSV", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            count = self.services.tools.import_sheet_csv(sheet_name, path)
+            self.repo.reload_cache()
+            self.refresh_all_pages()
+            self.set_status(f"Imported {count} row(s) into {sheet_name}.")
+        except Exception as exc:
+            messagebox.showerror("Import Error", str(exc))
+
+    def show_health_panel(self):
+        try:
+            latest = getattr(self.repo, "get_latest_change_id", lambda: "")()
+        except Exception as exc:
+            latest = f"Unavailable: {exc}"
+        label = getattr(self.repo, "connection_label", self.workbook_manager.workbook_path or "Local workbook")
+        page = self.active_page()
+        dirty = "Yes" if page is not None and page.has_unsaved_changes() else "No"
+        text = (
+            f"Backend: {getattr(self.repo, 'backend_name', 'local')}\n"
+            f"Connection: {label}\n"
+            f"Active page: {self.current_page_name or 'home'}\n"
+            f"Unsaved edits: {dirty}\n"
+            f"Latest change ID: {latest}\n"
+            f"Last seen change ID: {self._last_seen_change_id}\n"
+            f"Log file: {AppConfig.TEMP_DIR / 'liquimech_erp.log'}"
+        )
+        messagebox.showinfo("Health / Sync Status", text)
 
     # ========================================================
     # Cross-page shared selections

@@ -26,6 +26,7 @@ from ui_common import (
     set_combobox_values,
     show_warning,
     show_error,
+    show_info,
     make_readonly_text,
     get_text_value,
     set_text_readonly,
@@ -747,6 +748,7 @@ class ProjectPage(BasePage):
         btn_row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(btn_row, text="Add File", command=self.add_project_document).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(btn_row, text="Open Selected", command=self.open_selected_project_document).pack(side="left", fill="x", expand=True, padx=2)
+        ttk.Button(btn_row, text="File Info", command=self.show_selected_project_document_info).pack(side="left", fill="x", expand=True, padx=2)
         ttk.Button(btn_row, text="Delete Selected", command=self.delete_selected_project_document).pack(side="left", fill="x", expand=True, padx=2)
 
         card.columnconfigure(1, weight=1)
@@ -1702,6 +1704,31 @@ class ProjectPage(BasePage):
             open_file_with_default_app(str(file_path))
         except Exception as exc:
             show_error("Open Project Document Error", str(exc))
+
+    def show_selected_project_document_info(self):
+        doc_id, file_path = self._get_selected_project_document_info()
+        if not doc_id:
+            show_warning("No Selection", "Select a project document first.")
+            return
+        try:
+            meta = self.app.services.tools.document_metadata(AppConfig.SHEET_PROJECT_DOCUMENTS, doc_id, str(file_path))
+            size = meta.get("FileSize", "")
+            if isinstance(size, (int, float)):
+                size = f"{size / 1024:.1f} KB"
+            show_info(
+                "Project Document Info",
+                "\n".join([
+                    f"File: {meta.get('FileName', '')}",
+                    f"Storage: {meta.get('Storage', '')}",
+                    f"Type: {meta.get('ContentType', '')}",
+                    f"Size: {size}",
+                    f"Created: {meta.get('CreatedOn', '')}",
+                    f"Updated: {meta.get('UpdatedOn', '')}",
+                    f"Path: {meta.get('OriginalPath', '')}",
+                ]),
+            )
+        except Exception as exc:
+            show_error("Project Document Info Error", str(exc))
 
     def delete_selected_project_document(self):
         if not self.require_workbook():

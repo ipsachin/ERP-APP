@@ -44,6 +44,7 @@ class HomePage(BasePage):
         self.module_search_var = tk.StringVar()
         self.product_search_var = tk.StringVar()
         self.project_search_var = tk.StringVar()
+        self.global_search_var = tk.StringVar()
 
         self.create_quote_ref_var = tk.StringVar()
         self.create_name_var = tk.StringVar()
@@ -142,6 +143,14 @@ class HomePage(BasePage):
         if not self.app.workbook_manager.uses_local():
             self.create_workbook_btn.state(["disabled"])
             self.open_workbook_btn.state(["disabled"])
+
+        search_row = ttk.Frame(right)
+        search_row.pack(anchor="e", pady=(8, 0))
+        ttk.Label(search_row, text="Global Search").pack(side="left")
+        search_entry = ttk.Entry(search_row, textvariable=self.global_search_var, width=34)
+        search_entry.pack(side="left", padx=6)
+        search_entry.bind("<Return>", lambda _e: self.app.show_global_search(self.global_search_var.get()))
+        ttk.Button(search_row, text="Search", command=lambda: self.app.show_global_search(self.global_search_var.get()), style="Primary.TButton").pack(side="left")
 
     def _load_company_logo(self):
         if Image is None or ImageTk is None:
@@ -298,14 +307,17 @@ class HomePage(BasePage):
         self.modules_tab = ttk.Frame(tabs)
         self.products_tab = ttk.Frame(tabs)
         self.projects_tab = ttk.Frame(tabs)
+        self.activity_tab = ttk.Frame(tabs)
 
         tabs.add(self.modules_tab, text="Recent Assemblies")
         tabs.add(self.products_tab, text="Recent Products")
         tabs.add(self.projects_tab, text="Recent Live Orders")
+        tabs.add(self.activity_tab, text="Activity Feed")
 
         self._build_recent_modules_tab(self.modules_tab)
         self._build_recent_products_tab(self.products_tab)
         self._build_recent_projects_tab(self.projects_tab)
+        self._build_activity_tab(self.activity_tab)
 
     def _build_recent_modules_tab(self, parent):
         search_row = ttk.Frame(parent, padding=8)
@@ -412,6 +424,24 @@ class HomePage(BasePage):
         sb.pack(side="right", fill="y")
 
         self.recent_projects_tree.bind("<Double-1>", lambda e: self.open_recent_project())
+
+    def _build_activity_tab(self, parent):
+        top = ttk.Frame(parent, padding=8)
+        top.pack(fill="x")
+        ttk.Button(top, text="Refresh Activity", command=self.refresh_activity_feed).pack(side="left")
+        ttk.Button(top, text="Open Full Activity", command=self.app.show_activity_feed).pack(side="left", padx=6)
+
+        frame = ttk.Frame(parent, padding=(8, 0, 8, 8))
+        frame.pack(fill="both", expand=True)
+        cols = ("Action", "Table", "Record", "ChangedAt")
+        self.activity_tree = ttk.Treeview(frame, columns=cols, show="headings", height=16)
+        for col, width in [("Action", 90), ("Table", 180), ("Record", 280), ("ChangedAt", 180)]:
+            self.activity_tree.heading(col, text=col)
+            self.activity_tree.column(col, width=width, anchor="w")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=self.activity_tree.yview)
+        self.activity_tree.configure(yscrollcommand=sb.set)
+        self.activity_tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
 
     def create_workbook(self):
         AppConfig.ensure_directories()
@@ -616,6 +646,7 @@ class HomePage(BasePage):
             self.refresh_recent_modules(modules=modules)
             self.refresh_recent_products(products=products)
             self.refresh_recent_projects(projects=projects)
+            self.refresh_activity_feed()
         except Exception as exc:
             show_error("Dashboard Refresh Error", str(exc))
 
@@ -632,6 +663,8 @@ class HomePage(BasePage):
         treeview_clear(self.recent_modules_tree)
         treeview_clear(self.recent_products_tree)
         treeview_clear(self.recent_projects_tree)
+        if hasattr(self, "activity_tree"):
+            treeview_clear(self.activity_tree)
 
     def refresh_counts(self, modules=None, products=None, projects=None):
         parts_count = 0
@@ -730,4 +763,24 @@ class HomePage(BasePage):
                     p.due_date,
                     p.updated_on,
                 )
+            )
+
+    def refresh_activity_feed(self):
+        if not hasattr(self, "activity_tree"):
+            return
+        treeview_clear(self.activity_tree)
+        try:
+            rows = self.app.services.tools.recent_activity(limit=50)
+        except Exception:
+            rows = []
+        for row in rows:
+            self.activity_tree.insert(
+                "",
+                "end",
+                values=(
+                    row.get("action", ""),
+                    row.get("table_name", ""),
+                    row.get("record_key", ""),
+                    row.get("changed_at", ""),
+                ),
             )
