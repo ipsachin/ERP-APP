@@ -140,6 +140,20 @@ class BaseService:
     def _require_workbook(self) -> None:
         self.repo.ensure_ready()
 
+    def _update_if_expected(
+        self,
+        sheet_name: str,
+        key_name: str,
+        key_value: Any,
+        updates: Dict[str, Any],
+        expected_updated_on: str = "",
+    ) -> bool:
+        if norm_text(expected_updated_on):
+            updater = getattr(self.repo, "update_row_by_key_name_if_unchanged", None)
+            if callable(updater):
+                return bool(updater(sheet_name, key_name, key_value, updates, expected_updated_on))
+        return bool(self.repo.update_row_by_key_name(sheet_name, key_name, key_value, updates))
+
 
 # ============================================================
 # Module service
@@ -159,6 +173,7 @@ class ModuleService(BaseService):
         stock_on_hand: float = 0.0,
         status: str = "Draft",
         existing_module_code: Optional[str] = None,
+        expected_updated_on: str = "",
     ) -> str:
         self._require_workbook()
 
@@ -189,7 +204,7 @@ class ModuleService(BaseService):
 
         if old_row:
             record.created_on = norm_text(old_row[8]) or ts
-            self.repo.upsert_dict(AppConfig.SHEET_MODULES, "ModuleCode", {
+            row = {
                 "ModuleCode": record.module_code,
                 "QuoteRef": record.quote_ref,
                 "ModuleName": record.module_name,
@@ -200,7 +215,17 @@ class ModuleService(BaseService):
                 "Status": record.status,
                 "CreatedOn": record.created_on,
                 "UpdatedOn": record.updated_on,
-            })
+            }
+            if norm_text(expected_updated_on):
+                self._update_if_expected(
+                    AppConfig.SHEET_MODULES,
+                    "ModuleCode",
+                    existing_module_code or module_code,
+                    row,
+                    expected_updated_on,
+                )
+            else:
+                self.repo.upsert_dict(AppConfig.SHEET_MODULES, "ModuleCode", row)
         else:
             self.repo.append_dict(AppConfig.SHEET_MODULES, {
                 "ModuleCode": record.module_code,
@@ -687,6 +712,7 @@ class ProductService(BaseService):
         revision: str = "R0",
         status: str = "Draft",
         existing_product_code: Optional[str] = None,
+        expected_updated_on: str = "",
     ) -> str:
         self._require_workbook()
         if not norm_text(product_name):
@@ -714,7 +740,7 @@ class ProductService(BaseService):
 
         if old_row:
             record.created_on = norm_text(old_row[6]) or ts
-            self.repo.upsert_dict(AppConfig.SHEET_PRODUCTS, "ProductCode", {
+            row = {
                 "ProductCode": record.product_code,
                 "QuoteRef": record.quote_ref,
                 "ProductName": record.product_name,
@@ -723,7 +749,17 @@ class ProductService(BaseService):
                 "Status": record.status,
                 "CreatedOn": record.created_on,
                 "UpdatedOn": record.updated_on,
-            })
+            }
+            if norm_text(expected_updated_on):
+                self._update_if_expected(
+                    AppConfig.SHEET_PRODUCTS,
+                    "ProductCode",
+                    existing_product_code or product_code,
+                    row,
+                    expected_updated_on,
+                )
+            else:
+                self.repo.upsert_dict(AppConfig.SHEET_PRODUCTS, "ProductCode", row)
         else:
             self.repo.append_dict(AppConfig.SHEET_PRODUCTS, {
                 "ProductCode": record.product_code,
@@ -1259,6 +1295,7 @@ class ProjectService(BaseService):
         start_date: str = "",
         due_date: str = "",
         existing_project_code: Optional[str] = None,
+        expected_updated_on: str = "",
     ) -> str:
         self._require_workbook()
         if not norm_text(project_name):
@@ -1292,7 +1329,7 @@ class ProjectService(BaseService):
         if old_row:
             record.created_on = norm_text(old_row[10]) or ts
             old_status = norm_text(old_row[7])
-            self.repo.upsert_dict(AppConfig.SHEET_PROJECTS, "ProjectCode", {
+            row = {
                 "ProjectCode": record.project_code,
                 "QuoteRef": record.quote_ref,
                 "ProjectName": record.project_name,
@@ -1305,7 +1342,17 @@ class ProjectService(BaseService):
                 "DueDate": record.due_date,
                 "CreatedOn": record.created_on,
                 "UpdatedOn": record.updated_on,
-            })
+            }
+            if norm_text(expected_updated_on):
+                self._update_if_expected(
+                    AppConfig.SHEET_PROJECTS,
+                    "ProjectCode",
+                    existing_project_code or project_code,
+                    row,
+                    expected_updated_on,
+                )
+            else:
+                self.repo.upsert_dict(AppConfig.SHEET_PROJECTS, "ProjectCode", row)
         else:
             self.repo.append_dict(AppConfig.SHEET_PROJECTS, {
                 "ProjectCode": record.project_code,

@@ -92,6 +92,7 @@ class ERPDesktopApp:
         self.root.protocol("WM_DELETE_WINDOW", self._handle_close)
         self.root.report_callback_exception = self._handle_tk_exception
         sys.excepthook = self._handle_unhandled_exception
+        self._bind_global_shortcuts()
 
         self.show_page("home")
         self._initialize_change_tracking()
@@ -262,13 +263,17 @@ class ERPDesktopApp:
                 return
             self.refresh_repo_if_remote_changed()
             if page_name == "home":
+                getattr(page, "show_loading", lambda _text: None)("Loading home...")
                 page.refresh_page()
             else:
                 if self.workbook_manager.has_workbook():
+                    getattr(page, "show_loading", lambda _text: None)("Loading data...")
                     page.refresh_page()
         except Exception as exc:
             log_exception("Page refresh warning", exc)
             self.set_status(f"Page refresh warning: {exc}")
+        finally:
+            getattr(page, "hide_loading", lambda: None)()
 
     # ========================================================
     # Shared helpers
@@ -449,6 +454,26 @@ class ERPDesktopApp:
         thread = threading.Thread(target=_target, daemon=True)
         thread.start()
         return thread
+
+    def _bind_global_shortcuts(self):
+        self.root.bind_all("<Control-s>", lambda _event: self._shortcut_save())
+        self.root.bind_all("<Control-S>", lambda _event: self._shortcut_save())
+        self.root.bind_all("<Control-f>", lambda _event: self.show_global_search())
+        self.root.bind_all("<Control-F>", lambda _event: self.show_global_search())
+        self.root.bind_all("<Control-r>", lambda _event: self.refresh_data_when_safe())
+        self.root.bind_all("<Control-R>", lambda _event: self.refresh_data_when_safe())
+
+    def _shortcut_save(self):
+        page = self.active_page()
+        if page is None:
+            return "break"
+        for method_name in ("save_module", "save_product", "save_project", "save_selected_part"):
+            method = getattr(page, method_name, None)
+            if callable(method):
+                method()
+                return "break"
+        self.set_status("No save action is available on this page.")
+        return "break"
 
     def note_local_data_saved(self):
         if not self.workbook_manager.uses_online():
@@ -655,11 +680,13 @@ class ERPDesktopApp:
         path = filedialog.asksaveasfilename(title="Export CSV", defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if not path:
             return
-        try:
-            count = self.services.tools.export_sheet_csv(sheet_name, path)
-            self.set_status(f"Exported {count} row(s) from {sheet_name}.")
-        except Exception as exc:
-            messagebox.showerror("Export Error", str(exc))
+        progress = self._show_progress_dialog("Export CSV", f"Exporting {sheet_name}...")
+        self.run_background_task(
+            "Export CSV",
+            lambda: self.services.tools.export_sheet_csv(sheet_name, path),
+            on_success=lambda count: self._finish_progress(progress, f"Exported {count} row(s) from {sheet_name}."),
+            on_error=lambda exc: self._fail_progress(progress, "Export Error", exc),
+        )
 
     def import_table_csv(self):
         sheet_name = self._sheet_choice("Import Table")
@@ -670,13 +697,46 @@ class ERPDesktopApp:
         path = filedialog.askopenfilename(title="Import CSV", filetypes=[("CSV", "*.csv")])
         if not path:
             return
-        try:
+        progress = self._show_progress_dialog("Import CSV", f"Importing rows into {sheet_name}...")
+
+        def worker():
             count = self.services.tools.import_sheet_csv(sheet_name, path)
             self.repo.reload_cache()
+            return count
+
+        def finish(count):
             self.refresh_all_pages()
-            self.set_status(f"Imported {count} row(s) into {sheet_name}.")
-        except Exception as exc:
-            messagebox.showerror("Import Error", str(exc))
+            self._finish_progress(progress, f"Imported {count} row(s) into {sheet_name}.")
+
+        self.run_background_task(
+            "Import CSV",
+            worker,
+            on_success=finish,
+            on_error=lambda exc: self._fail_progress(progress, "Import Error", exc),
+        )
+
+    def _show_progress_dialog(self, title: str, text: str):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.geometry("420x120")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        ttk.Label(dialog, text=text, style="Title.TLabel").pack(anchor="w", padx=14, pady=(14, 8))
+        bar = ttk.Progressbar(dialog, mode="indeterminate")
+        bar.pack(fill="x", padx=14, pady=(0, 14))
+        bar.start(12)
+        dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+        return dialog
+
+    def _finish_progress(self, dialog, message: str):
+        if dialog.winfo_exists():
+            dialog.destroy()
+        self.set_status(message)
+
+    def _fail_progress(self, dialog, title: str, exc: Exception):
+        if dialog.winfo_exists():
+            dialog.destroy()
+        messagebox.showerror(title, str(exc))
 
     def show_health_panel(self):
         try:
@@ -690,21 +750,29 @@ class ERPDesktopApp:
         health_getter = getattr(self.repo, "health_status", None)
         if callable(health_getter):
             health = health_getter()
-        text = (
-            f"Backend: {getattr(self.repo, 'backend_name', 'local')}\n"
-            f"Connection: {label}\n"
-            f"Active page: {self.current_page_name or 'home'}\n"
-            f"Unsaved edits: {dirty}\n"
-            f"Latest change ID: {latest}\n"
-            f"Last seen change ID: {self._last_seen_change_id}\n"
-            f"Online health: {health.get('status', 'n/a')}\n"
-            f"API requests: {health.get('requests', 'n/a')}\n"
-            f"API failures: {health.get('failures', 'n/a')}\n"
-            f"Last API latency: {health.get('last_latency_ms', 'n/a')} ms\n"
-            f"Last API error: {health.get('last_error', '') or 'None'}\n"
-            f"Log file: {AppConfig.TEMP_DIR / 'liquimech_erp.log'}"
-        )
-        messagebox.showinfo("Health / Sync Status", text)
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Health / Sync Status")
+        dialog.geometry("620x430")
+        dialog.transient(self.root)
+        wrap = ttk.Frame(dialog, padding=14)
+        wrap.pack(fill="both", expand=True)
+        ttk.Label(wrap, text="Health / Sync Status", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+
+        sections = [
+            ("Backend", [("Mode", getattr(self.repo, "backend_name", "local")), ("Connection", label), ("Active page", self.current_page_name or "home")]),
+            ("Sync", [("Unsaved edits", dirty), ("Latest change ID", latest), ("Last seen change ID", self._last_seen_change_id)]),
+            ("API Health", [("Status", health.get("status", "n/a")), ("Requests", health.get("requests", "n/a")), ("Failures", health.get("failures", "n/a")), ("Last latency", f"{health.get('last_latency_ms', 'n/a')} ms"), ("Last error", health.get("last_error", "") or "None")]),
+            ("Logs", [("Log file", AppConfig.TEMP_DIR / "liquimech_erp.log")]),
+        ]
+        for title, rows in sections:
+            box = ttk.LabelFrame(wrap, text=title, padding=8)
+            box.pack(fill="x", pady=(0, 8))
+            for row_idx, (key, value) in enumerate(rows):
+                ttk.Label(box, text=f"{key}:").grid(row=row_idx, column=0, sticky="w", padx=(0, 8), pady=2)
+                ttk.Label(box, text=str(value), wraplength=430).grid(row=row_idx, column=1, sticky="w", pady=2)
+            box.columnconfigure(1, weight=1)
+        ttk.Button(wrap, text="Close", command=dialog.destroy).pack(anchor="e")
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
 
     # ========================================================
     # Cross-page shared selections

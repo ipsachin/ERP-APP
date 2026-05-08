@@ -235,6 +235,8 @@ class ProductPage(BasePage):
         btn_row.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
         save_btn = ttk.Button(btn_row, text="Save Product", command=self.save_product)
+        self._primary_save_button = save_btn
+        self._primary_save_text = "Save Product"
         save_btn.pack(side="left", fill="x", expand=True, padx=2)
         attach_tooltip(save_btn, "Create a new product or update the selected product.")
 
@@ -719,6 +721,7 @@ class ProductPage(BasePage):
                 revision=revision,
                 status=status,
                 existing_product_code=existing_code,
+                expected_updated_on=self.expected_updated_on_for_save(self._loaded_product_updated_on),
             )
 
             self.app.set_selected_product(new_code)
@@ -726,7 +729,7 @@ class ProductPage(BasePage):
             self.refresh_page()
             self.app.refresh_home_page()
             self.app.note_local_data_saved()
-            self.set_status(f"Product saved: {new_code}")
+            self.show_success(f"Product saved: {new_code}")
 
         except Exception as exc:
             show_error("Save Product Error", str(exc))

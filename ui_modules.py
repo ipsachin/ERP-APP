@@ -334,6 +334,8 @@ class ModulePage(BasePage):
         btn_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
         save_btn = ttk.Button(btn_row, text="Save Module", command=self.save_module)
+        self._primary_save_button = save_btn
+        self._primary_save_text = "Save Module"
         save_btn.pack(side="left", fill="x", expand=True, padx=2)
         attach_tooltip(save_btn, "Create a new module or update the selected module.")
 
@@ -1011,6 +1013,7 @@ class ModulePage(BasePage):
                 stock_on_hand=stock_on_hand,
                 status=status,
                 existing_module_code=existing_code,
+                expected_updated_on=self.expected_updated_on_for_save(self._loaded_module_updated_on),
             )
 
             self.app.set_selected_module(new_code)
@@ -1018,7 +1021,7 @@ class ModulePage(BasePage):
             self.refresh_page()
             self.app.refresh_home_page()
             self.app.note_local_data_saved()
-            self.set_status(f"Module saved: {new_code}")
+            self.show_success(f"Module saved: {new_code}")
 
         except Exception as exc:
             show_error("Save Module Error", str(exc))

@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import re
+import csv
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog, messagebox
 
 from app_config import AppConfig
 from storage import now_str
@@ -44,6 +45,7 @@ class PartsPage(BasePage):
         self.parts_rows = []
         self._build_ui()
         self._loaded_part_updated_on = ""
+        self.search_var.trace_add("write", lambda *_args: self.refresh_parts())
         self.track_dirty_vars(
             self.edit_part_name_var,
             self.edit_part_number_var,
@@ -72,6 +74,8 @@ class PartsPage(BasePage):
         ent = ttk.Entry(search_row, textvariable=self.search_var)
         ent.pack(side="left", fill="x", expand=True, padx=5)
         ttk.Button(search_row, text="Open Selected", command=self.open_selected_part).pack(side="left")
+        ttk.Button(search_row, text="Export Selected", command=self.export_selected_parts).pack(side="left", padx=(5, 0))
+        ttk.Button(search_row, text="Delete Selected", command=self.delete_selected_part).pack(side="left", padx=(5, 0))
 
         add_card = ttk.LabelFrame(wrapper, text="Add New Part", padding=6)
         add_card.pack(fill="x", pady=(0, 5))
@@ -126,6 +130,7 @@ class PartsPage(BasePage):
 
         cols = ("PartName", "PartNumber", "Qty", "SOHQty", "Supplier", "LeadTime", "UnitPrice", "Source")
         self.parts_tree = ttk.Treeview(left, columns=cols, show="headings", height=20)
+        self.parts_empty_label = ttk.Label(left, text="No parts found.", anchor="center")
         widths = {
             "PartName": 240,
             "PartNumber": 150,
@@ -170,7 +175,10 @@ class PartsPage(BasePage):
 
         btn_row = ttk.Frame(form)
         btn_row.grid(row=(len(fields) + 1) // 2, column=0, columnspan=4, sticky="ew", pady=(5, 0))
-        ttk.Button(btn_row, text="Save Part", command=self.save_selected_part).pack(side="left", fill="x", expand=True, padx=(0, 3))
+        save_btn = ttk.Button(btn_row, text="Save Part", command=self.save_selected_part)
+        self._primary_save_button = save_btn
+        self._primary_save_text = "Save Part"
+        save_btn.pack(side="left", fill="x", expand=True, padx=(0, 3))
         ttk.Button(btn_row, text="Delete Part", command=self.delete_selected_part).pack(side="left", fill="x", expand=True, padx=(3, 0))
         form.columnconfigure(1, weight=1)
         form.columnconfigure(3, weight=1)
@@ -360,6 +368,10 @@ class PartsPage(BasePage):
                     r["source"],
                 )
             )
+        if self.parts_tree.get_children():
+            self.parts_empty_label.pack_forget()
+        else:
+            self.parts_empty_label.pack(fill="x", pady=8)
 
     def _selected_row(self):
         sel = self.parts_tree.selection()
@@ -457,7 +469,18 @@ class PartsPage(BasePage):
             if "UpdatedOn" in AppConfig.COMPONENT_HEADERS:
                 updates["UpdatedOn"] = now_str()
 
-            changed = repo.update_row_by_key_name(AppConfig.SHEET_COMPONENTS, "ComponentID", comp_id, updates)
+            expected_updated_on = self.expected_updated_on_for_save(self._loaded_part_updated_on)
+            update_if_expected = getattr(repo, "update_row_by_key_name_if_unchanged", None)
+            if expected_updated_on and callable(update_if_expected):
+                changed = update_if_expected(
+                    AppConfig.SHEET_COMPONENTS,
+                    "ComponentID",
+                    comp_id,
+                    updates,
+                    expected_updated_on,
+                )
+            else:
+                changed = repo.update_row_by_key_name(AppConfig.SHEET_COMPONENTS, "ComponentID", comp_id, updates)
 
             if hasattr(repo, "save_workbook"):
                 try:
@@ -469,12 +492,62 @@ class PartsPage(BasePage):
                 show_warning("No Rows Updated", "The selected part row was not found.")
                 return
 
-            show_info("Part Saved", f"Updated part: {part_name}")
+            self.show_success(f"Updated part: {part_name}")
             self.mark_clean()
             self.refresh_parts()
             self.app.note_local_data_saved()
         except Exception as exc:
             show_error("Save Error", str(exc))
+
+    def _selected_rows(self):
+        rows = []
+        for item_id in self.parts_tree.selection():
+            try:
+                rows.append(self.parts_rows[int(item_id)])
+            except Exception:
+                continue
+        return rows
+
+    def export_selected_parts(self):
+        rows = self._selected_rows()
+        if not rows:
+            show_warning("No Selection", "Select one or more parts to export.")
+            return
+        path = filedialog.asksaveasfilename(title="Export Selected Parts", defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        headers = ["part_name", "part_number", "qty", "soh_qty", "supplier", "lead_time", "unit_price", "source", "notes"]
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+                writer = csv.DictWriter(fh, fieldnames=headers, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(rows)
+            self.show_success(f"Exported {len(rows)} selected part(s).")
+        except Exception as exc:
+            show_error("Export Parts Error", str(exc))
+
+    def delete_selected_part(self):
+        rows = self._selected_rows()
+        if not rows:
+            show_warning("No Selection", "Select one or more parts to delete.")
+            return
+        if not messagebox.askyesno("Delete Parts", f"Delete {len(rows)} selected part(s)?"):
+            return
+        repo = getattr(self.app, "repo", None)
+        if repo is None:
+            show_error("Delete Error", "Repository not available.")
+            return
+        deleted = 0
+        try:
+            for row in rows:
+                comp_id = norm_text(row.get("component_id"))
+                if comp_id and repo.delete_row_by_key_name(AppConfig.SHEET_COMPONENTS, "ComponentID", comp_id):
+                    deleted += 1
+            self.mark_clean()
+            self.refresh_parts()
+            self.show_success(f"Deleted {deleted} part(s).")
+        except Exception as exc:
+            show_error("Delete Parts Error", str(exc))
 
     def _part_matches_row(self, candidate, row):
         if norm_text(candidate.get("OwnerType")) == "PART":

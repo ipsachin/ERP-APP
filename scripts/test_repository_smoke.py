@@ -9,6 +9,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app_config import AppConfig
+from services import ModuleService
 from storage import ApiRepository, ConcurrencyConflictError, ExcelRepository, WorkbookSchema
 
 
@@ -78,6 +79,37 @@ def test_excel_repository_crud() -> None:
             deleted = repo.delete_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
             assert deleted is True
             assert repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1") is None
+
+            module_service = ModuleService(repo)
+            module_code = module_service.create_or_update_module("Q1", "Mixer")
+            loaded = repo.find_row_by_key_name(AppConfig.SHEET_MODULES, "ModuleCode", module_code)
+            assert loaded is not None
+            expected = loaded["UpdatedOn"]
+            module_service.create_or_update_module(
+                "Q1",
+                "Mixer",
+                description="Updated safely",
+                existing_module_code=module_code,
+                expected_updated_on=expected,
+            )
+            repo.update_row_by_key_name(
+                AppConfig.SHEET_MODULES,
+                "ModuleCode",
+                module_code,
+                {"Description": "External edit", "UpdatedOn": "2099-01-01 00:00:00"},
+            )
+            try:
+                module_service.create_or_update_module(
+                    "Q1",
+                    "Mixer",
+                    description="Stale update",
+                    existing_module_code=module_code,
+                    expected_updated_on=expected,
+                )
+            except ConcurrencyConflictError:
+                pass
+            else:
+                raise AssertionError("Expected stale module update to conflict.")
         finally:
             AppConfig.BACKUPS_DIR = old_backups_dir
 

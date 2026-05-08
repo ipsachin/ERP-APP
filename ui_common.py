@@ -35,6 +35,10 @@ def treeview_clear(tree: ttk.Treeview) -> None:
         tree.delete(item)
 
 
+def treeview_has_rows(tree: ttk.Treeview) -> bool:
+    return bool(tree.get_children())
+
+
 def listbox_clear(lb: tk.Listbox) -> None:
     lb.delete(0, tk.END)
 
@@ -340,15 +344,25 @@ class BasePage(ttk.Frame, StatusMixin):
         if getattr(self, "_suppress_dirty_tracking", False):
             return
         self._dirty = True
+        self._update_save_indicator()
         updater = getattr(self.app, "update_dirty_indicator", None)
         if callable(updater):
             updater()
 
     def mark_clean(self) -> None:
         self._dirty = False
+        self._update_save_indicator()
         updater = getattr(self.app, "update_dirty_indicator", None)
         if callable(updater):
             updater()
+
+    def _update_save_indicator(self) -> None:
+        button = getattr(self, "_primary_save_button", None)
+        if button is None:
+            return
+        base_text = getattr(self, "_primary_save_text", "") or norm_text(button.cget("text")).replace(" *", "")
+        self._primary_save_text = base_text
+        button.config(text=f"{base_text} *" if self.has_unsaved_changes() else base_text)
 
     def track_dirty_vars(self, *variables: tk.Variable) -> None:
         for variable in variables:
@@ -362,6 +376,36 @@ class BasePage(ttk.Frame, StatusMixin):
         if clean:
             self.mark_clean()
 
+    def show_loading(self, text: str = "Loading...") -> None:
+        self.set_status(text)
+        if getattr(self, "_loading_label", None) is None:
+            label = ttk.Label(self, text=text, style="Status.TLabel", anchor="center")
+            label.place(relx=0.5, rely=0.02, anchor="n")
+            self._loading_label = label
+        else:
+            self._loading_label.config(text=text)
+            self._loading_label.lift()
+
+    def hide_loading(self) -> None:
+        label = getattr(self, "_loading_label", None)
+        if label is not None:
+            label.destroy()
+            self._loading_label = None
+
+    def show_success(self, text: str, timeout_ms: int = 2500) -> None:
+        self.set_status(text)
+        if getattr(self, "_success_label", None) is not None:
+            self._success_label.destroy()
+        label = ttk.Label(self, text=text, style="Status.TLabel", anchor="center")
+        label.place(relx=1.0, rely=0.0, anchor="ne", x=-12, y=8)
+        self._success_label = label
+        self.after(timeout_ms, lambda: self._clear_success_label(label))
+
+    def _clear_success_label(self, label) -> None:
+        if getattr(self, "_success_label", None) is label:
+            label.destroy()
+            self._success_label = None
+
     def check_record_conflict(
         self,
         sheet_name: str,
@@ -369,6 +413,7 @@ class BasePage(ttk.Frame, StatusMixin):
         key_value: Any,
         loaded_updated_on: str,
     ) -> bool:
+        self._allow_conflict_overwrite = False
         if not loaded_updated_on or not key_value:
             return False
         repo = getattr(self.app, "repo", None)
@@ -383,21 +428,10 @@ class BasePage(ttk.Frame, StatusMixin):
             return True
         current_updated_on = norm_text(current.get("UpdatedOn"))
         if current_updated_on and current_updated_on != norm_text(loaded_updated_on):
-            changed_fields = []
-            for key in sorted(current.keys()):
-                value = norm_text(current.get(key))
-                if key in {"UpdatedOn", "CreatedOn"}:
-                    continue
-                if value:
-                    changed_fields.append(f"{key}: {value}")
-                if len(changed_fields) >= 12:
-                    break
-            detail = "\n".join(changed_fields) or "The database record has a newer timestamp."
-            decision = messagebox.askyesnocancel(
-                "Record Changed",
-                "Someone else changed this record after you opened it. Refresh the page before saving.\n\n"
-                f"Database version:\n{detail}\n\n"
-                "Yes: refresh this page\nNo: overwrite with your current form values\nCancel: keep editing",
+            decision = self._show_conflict_dialog(
+                current=current,
+                loaded_updated_on=loaded_updated_on,
+                current_updated_on=current_updated_on,
             )
             if decision is True:
                 try:
@@ -406,9 +440,78 @@ class BasePage(ttk.Frame, StatusMixin):
                     pass
                 return True
             if decision is False:
+                self._allow_conflict_overwrite = True
                 return False
             return True
         return False
+
+    def expected_updated_on_for_save(self, loaded_updated_on: str) -> str:
+        if getattr(self, "_allow_conflict_overwrite", False):
+            self._allow_conflict_overwrite = False
+            return ""
+        return norm_text(loaded_updated_on)
+
+    def _show_conflict_dialog(self, current: Dict[str, Any], loaded_updated_on: str, current_updated_on: str):
+        dialog = tk.Toplevel(self)
+        dialog.title("Record Changed")
+        dialog.geometry("760x460")
+        dialog.transient(self.winfo_toplevel())
+        dialog.grab_set()
+        result = {"value": None}
+
+        ttk.Label(
+            dialog,
+            text="Someone else changed this record after you opened it.",
+            style="Title.TLabel",
+        ).pack(anchor="w", padx=14, pady=(14, 6))
+        ttk.Label(
+            dialog,
+            text="Refresh to load the latest version, overwrite with your current form values, or cancel and keep editing.",
+            wraplength=720,
+        ).pack(anchor="w", padx=14, pady=(0, 10))
+
+        body = ttk.Frame(dialog, padding=(14, 0, 14, 10))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
+        ttk.Label(body, text=f"Your loaded version\nUpdated: {loaded_updated_on}").grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Label(body, text=f"Database version\nUpdated: {current_updated_on}").grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        yours = tk.Text(body, height=16, wrap="word")
+        theirs = tk.Text(body, height=16, wrap="word")
+        yours.grid(row=1, column=0, sticky="nsew", padx=(0, 6), pady=(6, 0))
+        theirs.grid(row=1, column=1, sticky="nsew", padx=(6, 0), pady=(6, 0))
+        body.rowconfigure(1, weight=1)
+        yours.insert("1.0", "Current form values are in the editor behind this dialog.")
+        theirs.insert("1.0", self._format_record_snapshot(current))
+        yours.config(state="disabled")
+        theirs.config(state="disabled")
+
+        btns = ttk.Frame(dialog, padding=(14, 0, 14, 14))
+        btns.pack(fill="x")
+
+        def choose(value):
+            result["value"] = value
+            dialog.destroy()
+
+        ttk.Button(btns, text="Refresh", command=lambda: choose(True), style="Primary.TButton").pack(side="left")
+        ttk.Button(btns, text="Overwrite", command=lambda: choose(False)).pack(side="left", padx=6)
+        ttk.Button(btns, text="Cancel", command=lambda: choose(None)).pack(side="right")
+        dialog.bind("<Escape>", lambda _event: choose(None))
+        dialog.wait_window()
+        return result["value"]
+
+    def _format_record_snapshot(self, row: Dict[str, Any]) -> str:
+        lines = []
+        for key in sorted(row.keys()):
+            if key in {"UpdatedOn", "CreatedOn"}:
+                continue
+            value = norm_text(row.get(key))
+            if value:
+                lines.append(f"{key}: {value}")
+            if len(lines) >= 18:
+                break
+        return "\n".join(lines) or "The database record has a newer timestamp."
 
 
 # ============================================================

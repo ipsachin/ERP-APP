@@ -438,6 +438,8 @@ class ProjectPage(BasePage):
         btn_row.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
         save_btn = ttk.Button(btn_row, text="Save Project", command=self.save_project)
+        self._primary_save_button = save_btn
+        self._primary_save_text = "Save Project"
         save_btn.pack(side="left", fill="x", expand=True, padx=2)
         attach_tooltip(save_btn, "Create a new project or update the selected project.")
 
@@ -1250,6 +1252,7 @@ class ProjectPage(BasePage):
                 start_date=start_date,
                 due_date=due_date,
                 existing_project_code=existing_code,
+                expected_updated_on=self.expected_updated_on_for_save(self._loaded_project_updated_on),
             )
 
             self.app.set_selected_project(new_code)
@@ -1257,7 +1260,7 @@ class ProjectPage(BasePage):
             self.refresh_page()
             self.app.refresh_home_page()
             self.app.note_local_data_saved()
-            self.set_status(f"Project saved: {new_code}")
+            self.show_success(f"Project saved: {new_code}")
 
         except Exception as exc:
             show_error("Save Project Error", str(exc))
