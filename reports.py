@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from importlib import import_module
-import threading
 from typing import List, Optional
 
 from tkinter import filedialog, messagebox, simpledialog
@@ -97,16 +96,12 @@ class ReportService:
             return
 
         self.app.set_status(f"{label}...")
-
-        def _target():
-            try:
-                worker()
-            except Exception as exc:
-                self.app.root.after(0, lambda exc=exc: self._background_failed(label, exc))
-            else:
-                self.app.root.after(0, lambda: self.app.set_status(f"{label} complete."))
-
-        threading.Thread(target=_target, daemon=True).start()
+        self.app.run_background_task(
+            label,
+            worker,
+            on_success=lambda _result: self.app.set_status(f"{label} complete."),
+            on_error=lambda exc: self._background_failed(label, exc),
+        )
 
     def _background_failed(self, label: str, exc: Exception) -> None:
         if self.app is not None:

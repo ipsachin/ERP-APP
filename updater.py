@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import tempfile
-import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,6 +16,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from app_config import AppConfig
+from persistence_utils import atomic_write_text
 
 
 def _normalize_version(raw: str) -> str:
@@ -99,19 +99,13 @@ class AppUpdater:
         self._record_check_attempt()
         self._check_in_progress = True
         self.app.set_status("Checking for updates...")
-        thread = threading.Thread(
-            target=self._check_for_updates_worker,
-            args=(manual,),
-            daemon=True,
+        self.app.run_background_task(
+            "Update check",
+            lambda: self._fetch_latest_release(),
+            on_success=lambda release, manual=manual: self._handle_release_info(release, manual),
+            on_error=lambda exc, manual=manual: self._handle_update_error(exc, manual),
+            log_label="Update check failed",
         )
-        thread.start()
-
-    def _check_for_updates_worker(self, manual: bool) -> None:
-        try:
-            release = self._fetch_latest_release()
-            self.root.after(0, lambda release=release, manual=manual: self._handle_release_info(release, manual))
-        except Exception as exc:
-            self.root.after(0, lambda exc=exc, manual=manual: self._handle_update_error(exc, manual))
 
     def _fetch_latest_release(self) -> ReleaseInfo:
         request = Request(
@@ -121,7 +115,7 @@ class AppUpdater:
                 "User-Agent": f"LiquimechERP/{AppConfig.APP_VERSION}",
             },
         )
-        with urlopen(request, timeout=15) as response:
+        with self._urlopen_with_retry(request, timeout=15) as response:
             payload = json.loads(response.read().decode("utf-8"))
 
         asset_name = AppConfig.GITHUB_RELEASE_ASSET_NAME.strip()
@@ -232,22 +226,13 @@ class AppUpdater:
 
         self._download_in_progress = True
         self.app.set_status(f"Downloading update {release.version}...")
-        thread = threading.Thread(
-            target=self._download_and_install_worker,
-            args=(release,),
-            daemon=True,
+        self.app.run_background_task(
+            "Update download",
+            lambda: self._download_installer(release.asset),
+            on_success=lambda installer_path, release=release: self._finish_install(installer_path, release),
+            on_error=lambda exc: self._download_failed(exc),
+            log_label="Update download failed",
         )
-        thread.start()
-
-    def _download_and_install_worker(self, release: ReleaseInfo) -> None:
-        try:
-            installer_path = self._download_installer(release.asset)
-            self.root.after(
-                0,
-                lambda installer_path=installer_path, release=release: self._finish_install(installer_path, release),
-            )
-        except Exception as exc:
-            self.root.after(0, lambda exc=exc: self._download_failed(exc))
 
     def _download_installer(self, asset: ReleaseAsset) -> Path:
         target_dir = Path(tempfile.gettempdir()) / "liquimech_erp_updates"
@@ -258,7 +243,7 @@ class AppUpdater:
             asset.download_url,
             headers={"User-Agent": f"LiquimechERP/{AppConfig.APP_VERSION}"},
         )
-        with urlopen(request, timeout=60) as response, target_path.open("wb") as handle:
+        with self._urlopen_with_retry(request, timeout=60) as response, target_path.open("wb") as handle:
             while True:
                 chunk = response.read(1024 * 128)
                 if not chunk:
@@ -266,6 +251,26 @@ class AppUpdater:
                 handle.write(chunk)
 
         return target_path
+
+    def _urlopen_with_retry(self, request: Request, timeout: int):
+        attempts = max(1, int(os.getenv("ERP_UPDATE_RETRIES", "3") or "3"))
+        delay = max(0.1, float(os.getenv("ERP_UPDATE_RETRY_DELAY_SECONDS", "0.5") or "0.5"))
+        last_exc = None
+        for attempt in range(attempts):
+            try:
+                return urlopen(request, timeout=timeout)
+            except HTTPError as exc:
+                last_exc = exc
+                if not (exc.code == 429 or 500 <= exc.code < 600) or attempt + 1 >= attempts:
+                    raise
+            except (URLError, TimeoutError, OSError) as exc:
+                last_exc = exc
+                if attempt + 1 >= attempts:
+                    raise
+            time.sleep(delay * (2 ** attempt))
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Update request failed.")
 
     def _download_failed(self, exc: Exception) -> None:
         self._download_in_progress = False
@@ -322,7 +327,7 @@ class AppUpdater:
 
     def _save_state(self, state: dict[str, object]) -> None:
         AppConfig.ensure_directories()
-        self.state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        atomic_write_text(self.state_path, json.dumps(state, indent=2), encoding="utf-8")
         self._state_cache = dict(state)
 
     def _record_check_attempt(self) -> None:

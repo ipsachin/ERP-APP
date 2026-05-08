@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 
 try:
     from PIL import Image, ImageTk
@@ -346,16 +347,19 @@ class ERPDesktopApp:
             self.set_status("Save your edits before checking for remote data changes.")
             return True
         self.set_status("Checking for database changes...")
-        threading.Thread(target=self._check_for_data_changes_worker, daemon=True).start()
+        self.run_background_task(
+            "Check for data changes",
+            self._check_for_data_changes_worker,
+            on_error=lambda exc: self.set_status(f"Data change check warning: {exc}"),
+            log_label="Data change check warning",
+        )
         return True
 
     def _check_for_data_changes_worker(self):
         try:
             latest = int(getattr(self.repo, "get_latest_change_id", lambda: 0)() or 0)
         except Exception as exc:
-            log_exception("Data change check warning", exc)
-            self.root.after(0, lambda exc=exc: self.set_status(f"Data change check warning: {exc}"))
-            return False
+            raise RuntimeError(str(exc)) from exc
         if latest <= self._last_seen_change_id:
             self.root.after(0, lambda: self.set_status("No newer database changes found."))
             return False
@@ -409,7 +413,12 @@ class ERPDesktopApp:
             self.set_status("Unsaved edits on this page. Save before refreshing data.")
             return
         self.set_status("Refreshing data...")
-        threading.Thread(target=self._refresh_data_worker, daemon=True).start()
+        self.run_background_task(
+            "Refresh data",
+            self._refresh_data_worker,
+            on_error=lambda exc: self.set_status(f"Data refresh warning: {exc}"),
+            log_label="Data refresh warning",
+        )
 
     def _refresh_data_worker(self):
         try:
@@ -417,8 +426,29 @@ class ERPDesktopApp:
             latest = getattr(self.repo, "get_latest_change_id", lambda: self._last_seen_change_id)()
             self.root.after(0, lambda latest=latest: self._finish_data_refresh(latest, "Data refreshed."))
         except Exception as exc:
-            log_exception("Data refresh warning", exc)
-            self.root.after(0, lambda exc=exc: self.set_status(f"Data refresh warning: {exc}"))
+            raise RuntimeError(str(exc)) from exc
+
+    def run_background_task(
+        self,
+        label: str,
+        worker: Callable,
+        on_success: Callable | None = None,
+        on_error: Callable | None = None,
+        log_label: str | None = None,
+    ) -> threading.Thread:
+        def _target():
+            try:
+                result = worker()
+            except Exception as exc:
+                log_exception(log_label or f"{label} failed", exc)
+                self.root.after(0, lambda exc=exc: on_error(exc) if on_error else self.set_status(f"{label} failed: {exc}"))
+            else:
+                if on_success is not None:
+                    self.root.after(0, lambda result=result: on_success(result))
+
+        thread = threading.Thread(target=_target, daemon=True)
+        thread.start()
+        return thread
 
     def note_local_data_saved(self):
         if not self.workbook_manager.uses_online():

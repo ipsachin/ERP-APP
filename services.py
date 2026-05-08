@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app_config import AppConfig
+from persistence_utils import atomic_write_text
 from models import (
     ModuleRecord,
     TaskRecord,
@@ -2390,7 +2391,12 @@ class WorkspaceToolsService(BaseService):
             if sheet not in AppConfig.SHEET_HEADERS:
                 continue
             try:
-                rows = self.repo.list_dicts(sheet)
+                search_dicts = getattr(self.repo, "search_dicts", None)
+                if callable(search_dicts):
+                    remaining = max(1, limit - len(results))
+                    rows = search_dicts(sheet, q, limit=remaining)
+                else:
+                    rows = self.repo.list_dicts(sheet)
             except Exception:
                 continue
             headers = AppConfig.SHEET_HEADERS.get(sheet, [])
@@ -2467,12 +2473,12 @@ class WorkspaceToolsService(BaseService):
         AppConfig.ensure_directories()
         filters = [f for f in self._load_saved_filters() if norm_text(f.get("name")).lower() != name.lower()]
         filters.append({"name": name, "query": query, "sheet": norm_text(sheet_name), "updated_on": now_str()})
-        self.FILTERS_PATH.write_text(json.dumps(filters, indent=2), encoding="utf-8")
+        atomic_write_text(self.FILTERS_PATH, json.dumps(filters, indent=2), encoding="utf-8")
 
     def delete_filter(self, name: str) -> None:
         filters = [f for f in self._load_saved_filters() if norm_text(f.get("name")) != norm_text(name)]
         AppConfig.ensure_directories()
-        self.FILTERS_PATH.write_text(json.dumps(filters, indent=2), encoding="utf-8")
+        atomic_write_text(self.FILTERS_PATH, json.dumps(filters, indent=2), encoding="utf-8")
 
     def export_sheet_csv(self, sheet_name: str, target_path: str) -> int:
         self._require_workbook()
@@ -2489,7 +2495,7 @@ class WorkspaceToolsService(BaseService):
         self._require_workbook()
         headers = self.repo.get_sheet_headers(sheet_name)
         key_name = headers[0]
-        imported = 0
+        rows_to_import = []
         with open(source_path, "r", newline="", encoding="utf-8-sig") as fh:
             reader = csv.DictReader(fh)
             if not reader.fieldnames:
@@ -2501,9 +2507,14 @@ class WorkspaceToolsService(BaseService):
                 clean = {header: row.get(header, "") for header in headers}
                 if not norm_text(clean.get(key_name)):
                     continue
-                self.repo.upsert_dict(sheet_name, key_name, clean)
-                imported += 1
-        return imported
+                rows_to_import.append(clean)
+        bulk_upsert = getattr(self.repo, "upsert_dicts", None)
+        if callable(bulk_upsert):
+            return int(bulk_upsert(sheet_name, key_name, rows_to_import))
+        with self.repo.batch_update():
+            for row in rows_to_import:
+                self.repo.upsert_dict(sheet_name, key_name, row)
+        return len(rows_to_import)
 
     def document_metadata(self, sheet_name: str, record_id: str, fallback_path: str = "") -> Dict[str, Any]:
         blob_getter = getattr(self.repo, "get_document_blob", None)

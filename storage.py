@@ -1028,6 +1028,12 @@ class ExcelRepository:
         row = [row_dict.get(h, "") for h in headers]
         self.append_row(sheet_name, row)
 
+    def upsert_dicts(self, sheet_name: str, key_name: str, rows: Sequence[Dict[str, Any]]) -> int:
+        with self.batch_update():
+            for row in rows:
+                self.upsert_dict(sheet_name, key_name, row)
+        return len(rows)
+
     # --------------------------------------------------------
     # Update operations
     # --------------------------------------------------------
@@ -1539,6 +1545,12 @@ class PostgresRepository:
         headers = self.get_sheet_headers(sheet_name)
         self.append_row(sheet_name, [row_dict.get(header) for header in headers])
 
+    def upsert_dicts(self, sheet_name: str, key_name: str, rows: Sequence[Dict[str, Any]]) -> int:
+        with self.batch_update():
+            for row in rows:
+                self.upsert_dict(sheet_name, key_name, row)
+        return len(rows)
+
     def update_row_by_key(self, sheet_name: str, key_col_idx: int, key_value: Any, updates: Dict[int, Any]) -> bool:
         sql = get_psycopg_sql()
         if not updates:
@@ -1992,6 +2004,10 @@ class ApiRepository:
             encoded_values.append(f'"{escaped}"')
         return f"in.({','.join(encoded_values)})"
 
+    def _encode_ilike_value(self, value: Any) -> str:
+        text = str(value or "").replace("\\", "\\\\").replace("*", "\\*")
+        return f"*{text}*"
+
     def _map_row_to_payload(self, sheet_name: str, row_dict: Dict[str, Any]) -> Dict[str, Any]:
         headers = self.get_sheet_headers(sheet_name)
         columns = self.get_column_names(sheet_name)
@@ -2022,6 +2038,27 @@ class ApiRepository:
             for header, value in filters.items():
                 query[header_to_column_name(header)] = self._encode_filter_value(value)
         rows = self._request_json("GET", f"/{table_name}", query=query)
+        return rows or []
+
+    def search_dicts(self, sheet_name: str, query_text: str, limit: int = 100) -> List[Dict[str, Any]]:
+        q = norm_text(query_text)
+        if not q:
+            return []
+        table_name = self.get_table_name(sheet_name)
+        _, primary_key_column = self.get_primary_key(sheet_name)
+        columns = self.get_column_names(sheet_name)
+        ilike_value = self._encode_ilike_value(q)
+        or_filters = ",".join(f"{column}.ilike.{ilike_value}" for column in columns)
+        rows = self._request_json(
+            "GET",
+            f"/{table_name}",
+            query={
+                "select": self._build_select(sheet_name),
+                "or": f"({or_filters})",
+                "order": primary_key_column,
+                "limit": max(1, int(limit or 100)),
+            },
+        )
         return rows or []
 
     def invalidate_sheet_cache(self, sheet_name: Optional[str] = None) -> None:
@@ -2251,6 +2288,21 @@ class ApiRepository:
         )
         self.invalidate_sheet_cache(sheet_name)
         return "upserted"
+
+    def upsert_dicts(self, sheet_name: str, key_name: str, rows: Sequence[Dict[str, Any]]) -> int:
+        if not rows:
+            return 0
+        payload = [self._map_row_to_payload(sheet_name, row) for row in rows]
+        for start in range(0, len(payload), 500):
+            self._request_json(
+                "POST",
+                f"/{self.get_table_name(sheet_name)}",
+                payload=payload[start:start + 500],
+                query={"on_conflict": header_to_column_name(key_name)},
+                headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+        self.invalidate_sheet_cache(sheet_name)
+        return len(rows)
 
     def delete_row_by_key(self, sheet_name: str, key_col_idx: int, key_value: Any) -> bool:
         key_name = self.get_sheet_headers(sheet_name)[key_col_idx]
