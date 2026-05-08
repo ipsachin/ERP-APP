@@ -335,3 +335,73 @@ CREATE INDEX IF NOT EXISTS idx_workorders_owner_type_code ON workorders (owner_t
 CREATE INDEX IF NOT EXISTS idx_completed_jobs_project_code ON completed_jobs (project_code);
 CREATE INDEX IF NOT EXISTS idx_completed_job_lines_snapshot_id ON completed_job_lines (snapshot_id);
 CREATE INDEX IF NOT EXISTS idx_document_blobs_sheet_name ON document_blobs (sheet_name);
+CREATE INDEX IF NOT EXISTS idx_modules_updated_on ON modules (updated_on);
+CREATE INDEX IF NOT EXISTS idx_products_updated_on ON products (updated_on);
+CREATE INDEX IF NOT EXISTS idx_projects_updated_on ON projects (updated_on);
+CREATE INDEX IF NOT EXISTS idx_tasks_updated_on ON tasks (updated_on);
+CREATE INDEX IF NOT EXISTS idx_components_updated_on ON components (updated_on);
+CREATE INDEX IF NOT EXISTS idx_project_tasks_updated_on ON project_tasks (updated_on);
+CREATE INDEX IF NOT EXISTS idx_workorders_updated_on ON workorders (updated_on);
+CREATE INDEX IF NOT EXISTS idx_projects_status ON projects (status);
+CREATE INDEX IF NOT EXISTS idx_project_tasks_status ON project_tasks (status);
+CREATE INDEX IF NOT EXISTS idx_workorders_status ON workorders (status);
+
+DO $$
+BEGIN
+    ALTER TABLE tasks
+        ADD CONSTRAINT fk_tasks_module_owner
+        FOREIGN KEY (owner_code) REFERENCES modules(module_code)
+        ON UPDATE CASCADE ON DELETE CASCADE NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE product_modules
+        ADD CONSTRAINT fk_product_modules_product
+        FOREIGN KEY (product_code) REFERENCES products(product_code)
+        ON UPDATE CASCADE ON DELETE CASCADE NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE product_modules
+        ADD CONSTRAINT fk_product_modules_module
+        FOREIGN KEY (module_code) REFERENCES modules(module_code)
+        ON UPDATE CASCADE ON DELETE RESTRICT NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE project_modules
+        ADD CONSTRAINT fk_project_modules_project
+        FOREIGN KEY (project_code) REFERENCES projects(project_code)
+        ON UPDATE CASCADE ON DELETE CASCADE NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE project_tasks
+        ADD CONSTRAINT fk_project_tasks_project
+        FOREIGN KEY (project_code) REFERENCES projects(project_code)
+        ON UPDATE CASCADE ON DELETE CASCADE NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+    ALTER TABLE completed_job_lines
+        ADD CONSTRAINT fk_completed_job_lines_snapshot
+        FOREIGN KEY (snapshot_id) REFERENCES completed_jobs(snapshot_id)
+        ON UPDATE CASCADE ON DELETE CASCADE NOT VALID;
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;

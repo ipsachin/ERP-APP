@@ -614,6 +614,7 @@ import base64
 import json
 import mimetypes
 import os
+import shutil
 import tempfile
 import time
 from contextlib import contextmanager
@@ -629,6 +630,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
 from app_config import AppConfig
+from app_logging import get_logger
 from db_config import connect as connect_postgres
 from db_config import get_database_settings, load_project_env
 
@@ -670,6 +672,18 @@ def to_int(value: Any, default: int = 0) -> int:
 
 def safe_name(text: str) -> str:
     return str(text or "").strip().replace("/", "_").replace("\\", "_")
+
+
+class ConcurrencyConflictError(RuntimeError):
+    pass
+
+
+def _log_operation(label: str, elapsed_ms: float, threshold_ms: Optional[float] = None) -> None:
+    threshold = threshold_ms
+    if threshold is None:
+        threshold = float(getattr(AppConfig, "SLOW_OPERATION_LOG_MS", 750) or 750)
+    if elapsed_ms >= threshold:
+        get_logger().info("Slow operation: %s took %.1f ms", label, elapsed_ms)
 
 
 SHEET_TABLE_NAMES = {
@@ -890,6 +904,7 @@ class ExcelRepository:
         return self._wb_cache
 
     def save_workbook(self, wb=None) -> None:
+        started = time.monotonic()
         workbook_path = self.require_workbook_path()
 
         if wb is None:
@@ -900,6 +915,7 @@ class ExcelRepository:
 
         target_path = Path(workbook_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
+        self._create_workbook_backup(target_path)
         fd, temp_name = tempfile.mkstemp(
             prefix=f".{target_path.stem}.",
             suffix=target_path.suffix or ".xlsx",
@@ -918,6 +934,30 @@ class ExcelRepository:
                     pass
         self._dirty = False
         self._pending_save = False
+        _log_operation(f"Excel save {target_path.name}", (time.monotonic() - started) * 1000)
+
+    def _create_workbook_backup(self, target_path: Path) -> None:
+        if not target_path.exists():
+            return
+        AppConfig.ensure_directories()
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = AppConfig.BACKUPS_DIR / f"{target_path.stem}_{timestamp}{target_path.suffix}"
+        try:
+            shutil.copy2(target_path, backup_path)
+        except OSError as exc:
+            get_logger().warning("Workbook backup failed for %s: %s", target_path, exc)
+            return
+        retention = max(1, int(getattr(AppConfig, "LOCAL_BACKUP_RETENTION", 20) or 20))
+        backups = sorted(
+            AppConfig.BACKUPS_DIR.glob(f"{target_path.stem}_*{target_path.suffix}"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old_backup in backups[retention:]:
+            try:
+                old_backup.unlink()
+            except OSError:
+                pass
 
     def _save_or_defer(self) -> None:
         if self._batch_depth > 0:
@@ -1082,6 +1122,23 @@ class ExcelRepository:
             key_value=key_value,
             updates=converted_updates
         )
+
+    def update_row_by_key_name_if_unchanged(
+        self,
+        sheet_name: str,
+        key_name: str,
+        key_value: Any,
+        updates: Dict[str, Any],
+        expected_updated_on: str,
+    ) -> bool:
+        current = self.find_row_by_key_name(sheet_name, key_name, key_value)
+        if current is None:
+            return False
+        if norm_text(current.get("UpdatedOn")) != norm_text(expected_updated_on):
+            raise ConcurrencyConflictError(
+                f"{sheet_name} row {key_value} changed since it was loaded. Refresh and try again."
+            )
+        return self.update_row_by_key_name(sheet_name, key_name, key_value, updates)
 
     def replace_full_row_by_key(
         self,
@@ -1867,6 +1924,11 @@ class ApiRepository:
         self._batch_depth = 0
         self._retry_count = max(0, int(os.getenv("ERP_API_RETRIES", "2") or "2"))
         self._retry_delay_seconds = max(0.1, float(os.getenv("ERP_API_RETRY_DELAY_SECONDS", "0.4") or "0.4"))
+        self._request_count = 0
+        self._failure_count = 0
+        self._last_latency_ms = 0.0
+        self._last_error = ""
+        self._last_success_ts = 0.0
 
     @property
     def connection_label(self) -> str:
@@ -1908,12 +1970,18 @@ class ApiRepository:
             request_headers["Content-Type"] = "application/json"
         url = self._api_url(path, query)
         attempts = self._retry_count + 1
+        started = time.monotonic()
+        self._request_count += 1
         for attempt in range(attempts):
             request = Request(url, data=data, headers=request_headers, method=method)
             try:
                 with urlopen(request, timeout=timeout) as response:
                     raw = response.read()
                     response_headers = response.headers
+                self._last_latency_ms = (time.monotonic() - started) * 1000
+                self._last_success_ts = time.time()
+                self._last_error = ""
+                _log_operation(f"{method} {path}", self._last_latency_ms)
                 break
             except HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -1922,16 +1990,35 @@ class ApiRepository:
                     time.sleep(self._retry_delay_seconds * (2 ** attempt))
                     continue
                 if detail:
+                    self._record_request_failure(started, f"HTTP {exc.code} {detail}")
                     raise RuntimeError(f"{method} {url} failed: HTTP {exc.code} {detail}") from exc
+                self._record_request_failure(started, f"HTTP {exc.code}")
                 raise RuntimeError(f"{method} {url} failed: HTTP {exc.code}") from exc
             except (TimeoutError, URLError, OSError) as exc:
                 if attempt + 1 < attempts:
                     time.sleep(self._retry_delay_seconds * (2 ** attempt))
                     continue
+                self._record_request_failure(started, str(exc))
                 raise RuntimeError(f"{method} {url} failed: {exc}") from exc
         if not raw:
             return None, response_headers
         return json.loads(raw.decode("utf-8")), response_headers
+
+    def _record_request_failure(self, started: float, message: str) -> None:
+        self._failure_count += 1
+        self._last_latency_ms = (time.monotonic() - started) * 1000
+        self._last_error = message
+
+    def health_status(self) -> Dict[str, Any]:
+        status = "degraded" if self._last_error else "ok"
+        return {
+            "status": status,
+            "requests": self._request_count,
+            "failures": self._failure_count,
+            "last_latency_ms": round(self._last_latency_ms, 1),
+            "last_error": self._last_error,
+            "last_success_ts": int(self._last_success_ts or 0),
+        }
 
     def _request_json(
         self,
@@ -2261,6 +2348,34 @@ class ApiRepository:
         self.invalidate_sheet_cache(sheet_name)
         return bool(result)
 
+    def update_row_by_key_name_if_unchanged(
+        self,
+        sheet_name: str,
+        key_name: str,
+        key_value: Any,
+        updates: Dict[str, Any],
+        expected_updated_on: str,
+    ) -> bool:
+        result = self._request_json(
+            "PATCH",
+            f"/{self.get_table_name(sheet_name)}",
+            payload=self._map_row_to_payload(sheet_name, updates),
+            query={
+                header_to_column_name(key_name): self._encode_filter_value(key_value),
+                "updated_on": self._encode_filter_value(expected_updated_on),
+            },
+            headers={"Prefer": "return=representation"},
+        )
+        self.invalidate_sheet_cache(sheet_name)
+        if not result:
+            current = self.find_row_by_key_name(sheet_name, key_name, key_value)
+            if current is not None:
+                raise ConcurrencyConflictError(
+                    f"{sheet_name} row {key_value} changed since it was loaded. Refresh and try again."
+                )
+            return False
+        return True
+
     def replace_full_row_by_key(self, sheet_name: str, key_col_idx: int, key_value: Any, new_row: Sequence[Any]) -> bool:
         headers = self.get_sheet_headers(sheet_name)
         row = {header: value for header, value in zip(headers, list(new_row)[:len(headers)])}
@@ -2432,12 +2547,23 @@ class ApiRepository:
                 f"Maximum allowed size is {max_bytes / (1024 * 1024):.0f} MB."
             )
         content_type = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
-        data = src.read_bytes()
+        storage_mode = norm_text(os.getenv("ERP_ATTACHMENT_STORAGE", "database")).lower()
+        stored_path = ""
+        data = b""
+        if storage_mode == "filesystem":
+            AppConfig.ensure_directories()
+            folder = AppConfig.ATTACHMENT_STORAGE_DIR / safe_name(sheet_name) / safe_name(record_id)
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / safe_name(file_name or src.name)
+            shutil.copy2(src, target)
+            stored_path = str(target)
+        else:
+            data = src.read_bytes()
         payload = {
             "sheet_name": sheet_name,
             "record_id": record_id,
             "file_name": file_name,
-            "original_path": str(src),
+            "original_path": stored_path or str(src),
             "content_type": content_type,
             "file_data": "\\x" + data.hex(),
             "file_size": file_size,
@@ -2486,7 +2612,12 @@ class ApiRepository:
         folder = AppConfig.TEMP_DIR / "api_attachments" / safe_name(sheet_name)
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / safe_name(blob["file_name"])
-        target.write_bytes(blob["file_data"])
+        data = blob.get("file_data") or b""
+        if not data and blob.get("original_path"):
+            stored_path = Path(str(blob.get("original_path")))
+            if stored_path.exists():
+                return stored_path
+        target.write_bytes(data)
         return target
 
     def delete_document_blob(self, sheet_name: str, record_id: str) -> None:

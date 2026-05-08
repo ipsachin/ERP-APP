@@ -9,7 +9,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app_config import AppConfig
-from storage import ApiRepository, ExcelRepository, WorkbookSchema
+from storage import ApiRepository, ConcurrencyConflictError, ExcelRepository, WorkbookSchema
 
 
 class FakeApiRepository(ApiRepository):
@@ -40,41 +40,46 @@ class FakeApiRepository(ApiRepository):
 
 def test_excel_repository_crud() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
+        old_backups_dir = AppConfig.BACKUPS_DIR
+        AppConfig.BACKUPS_DIR = Path(temp_dir) / "backups"
         workbook_path = Path(temp_dir) / "smoke.xlsx"
-        WorkbookSchema.create_new_workbook(workbook_path)
-        repo = ExcelRepository(str(workbook_path))
+        try:
+            WorkbookSchema.create_new_workbook(workbook_path)
+            repo = ExcelRepository(str(workbook_path))
 
-        now = "2026-01-01 00:00:00"
-        repo.append_dict(
-            AppConfig.SHEET_PARTS,
-            {
-                "PartID": "PART-1",
-                "PartNumber": "PN-1",
-                "PartName": "Pump",
-                "UnitPrice": 12.5,
-                "LeadTimeDays": 4,
-                "CreatedOn": now,
-                "UpdatedOn": now,
-            },
-        )
-        row = repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
-        assert row is not None
-        assert row["PartName"] == "Pump"
+            now = "2026-01-01 00:00:00"
+            repo.append_dict(
+                AppConfig.SHEET_PARTS,
+                {
+                    "PartID": "PART-1",
+                    "PartNumber": "PN-1",
+                    "PartName": "Pump",
+                    "UnitPrice": 12.5,
+                    "LeadTimeDays": 4,
+                    "CreatedOn": now,
+                    "UpdatedOn": now,
+                },
+            )
+            row = repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
+            assert row is not None
+            assert row["PartName"] == "Pump"
 
-        updated = repo.update_row_by_key_name(
-            AppConfig.SHEET_PARTS,
-            "PartID",
-            "PART-1",
-            {"PartName": "Pump Assembly", "UpdatedOn": now},
-        )
-        assert updated is True
-        row = repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
-        assert row is not None
-        assert row["PartName"] == "Pump Assembly"
+            updated = repo.update_row_by_key_name(
+                AppConfig.SHEET_PARTS,
+                "PartID",
+                "PART-1",
+                {"PartName": "Pump Assembly", "UpdatedOn": now},
+            )
+            assert updated is True
+            row = repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
+            assert row is not None
+            assert row["PartName"] == "Pump Assembly"
 
-        deleted = repo.delete_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
-        assert deleted is True
-        assert repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1") is None
+            deleted = repo.delete_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1")
+            assert deleted is True
+            assert repo.find_row_by_key_name(AppConfig.SHEET_PARTS, "PartID", "PART-1") is None
+        finally:
+            AppConfig.BACKUPS_DIR = old_backups_dir
 
 
 def test_api_repository_helpers() -> None:
@@ -118,10 +123,64 @@ def test_api_bulk_upsert_and_search_requests() -> None:
     assert "or" in request["query"]
 
 
+def test_api_conflict_and_filesystem_attachment_requests() -> None:
+    repo = FakeApiRepository()
+    original_request_json = repo._request_json
+
+    def empty_patch(method, path, payload=None, query=None, headers=None, timeout=30):
+        repo.requests.append(
+            {
+                "method": method,
+                "path": path,
+                "payload": payload,
+                "query": query,
+                "headers": headers,
+                "timeout": timeout,
+            }
+        )
+        return [] if method == "PATCH" else [{"PartID": "PART-1", "UpdatedOn": "newer"}]
+
+    repo._request_json = empty_patch
+    try:
+        repo.update_row_by_key_name_if_unchanged(
+            AppConfig.SHEET_PARTS,
+            "PartID",
+            "PART-1",
+            {"PartName": "Changed", "UpdatedOn": "2026-01-02 00:00:00"},
+            "2026-01-01 00:00:00",
+        )
+    except ConcurrencyConflictError:
+        pass
+    else:
+        raise AssertionError("Expected concurrency conflict for empty PATCH result.")
+    repo._request_json = original_request_json
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        old_storage_dir = AppConfig.ATTACHMENT_STORAGE_DIR
+        AppConfig.ATTACHMENT_STORAGE_DIR = Path(temp_dir) / "attachments"
+        src = Path(temp_dir) / "manual.txt"
+        src.write_text("hello", encoding="utf-8")
+        old_mode = __import__("os").environ.get("ERP_ATTACHMENT_STORAGE")
+        __import__("os").environ["ERP_ATTACHMENT_STORAGE"] = "filesystem"
+        try:
+            ref = repo.save_document_blob(AppConfig.SHEET_DOCUMENTS, "DOC-1", "manual.txt", str(src))
+        finally:
+            AppConfig.ATTACHMENT_STORAGE_DIR = old_storage_dir
+            if old_mode is None:
+                __import__("os").environ.pop("ERP_ATTACHMENT_STORAGE", None)
+            else:
+                __import__("os").environ["ERP_ATTACHMENT_STORAGE"] = old_mode
+        assert ref.startswith("db://")
+        payload = repo.requests[-1]["payload"]
+        assert payload["file_data"] == "\\x"
+        assert payload["original_path"]
+
+
 def main() -> None:
     test_excel_repository_crud()
     test_api_repository_helpers()
     test_api_bulk_upsert_and_search_requests()
+    test_api_conflict_and_filesystem_attachment_requests()
     print("Repository smoke tests passed.")
 
 

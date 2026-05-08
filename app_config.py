@@ -97,6 +97,8 @@ class AppConfig:
     DATA_DIR = WORKSPACE_DIR / "data"
     EXPORTS_DIR = WORKSPACE_DIR / "exports"
     TEMP_DIR = WORKSPACE_DIR / "temp"
+    BACKUPS_DIR = WORKSPACE_DIR / "backups"
+    ATTACHMENT_STORAGE_DIR = WORKSPACE_DIR / "attachments"
     MODULE_DOCS_DIR = WORKSPACE_DIR / "module_docs"
     PRODUCT_DOCS_DIR = WORKSPACE_DIR / "product_docs"
     PROJECT_DOCS_DIR = WORKSPACE_DIR / "project_docs"
@@ -489,6 +491,8 @@ class AppConfig:
     # --------------------------------------------------------
     PDF_MARGIN_MM = 12
     PDF_TITLE = "Liquimech ERP Report"
+    LOCAL_BACKUP_RETENTION = 20
+    SLOW_OPERATION_LOG_MS = 750
 
     # --------------------------------------------------------
     # Utility
@@ -500,6 +504,8 @@ class AppConfig:
         cls.DATA_DIR.mkdir(exist_ok=True)
         cls.EXPORTS_DIR.mkdir(exist_ok=True)
         cls.TEMP_DIR.mkdir(exist_ok=True)
+        cls.BACKUPS_DIR.mkdir(exist_ok=True)
+        cls.ATTACHMENT_STORAGE_DIR.mkdir(exist_ok=True)
         cls.MODULE_DOCS_DIR.mkdir(exist_ok=True)
         cls.PRODUCT_DOCS_DIR.mkdir(exist_ok=True)
         cls.PROJECT_DOCS_DIR.mkdir(exist_ok=True)

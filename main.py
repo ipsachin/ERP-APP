@@ -686,6 +686,10 @@ class ERPDesktopApp:
         label = getattr(self.repo, "connection_label", self.workbook_manager.workbook_path or "Local workbook")
         page = self.active_page()
         dirty = "Yes" if page is not None and page.has_unsaved_changes() else "No"
+        health = {}
+        health_getter = getattr(self.repo, "health_status", None)
+        if callable(health_getter):
+            health = health_getter()
         text = (
             f"Backend: {getattr(self.repo, 'backend_name', 'local')}\n"
             f"Connection: {label}\n"
@@ -693,6 +697,11 @@ class ERPDesktopApp:
             f"Unsaved edits: {dirty}\n"
             f"Latest change ID: {latest}\n"
             f"Last seen change ID: {self._last_seen_change_id}\n"
+            f"Online health: {health.get('status', 'n/a')}\n"
+            f"API requests: {health.get('requests', 'n/a')}\n"
+            f"API failures: {health.get('failures', 'n/a')}\n"
+            f"Last API latency: {health.get('last_latency_ms', 'n/a')} ms\n"
+            f"Last API error: {health.get('last_error', '') or 'None'}\n"
             f"Log file: {AppConfig.TEMP_DIR / 'liquimech_erp.log'}"
         )
         messagebox.showinfo("Health / Sync Status", text)
