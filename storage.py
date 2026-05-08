@@ -614,13 +614,15 @@ import base64
 import json
 import mimetypes
 import os
+import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from urllib.parse import urlencode
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from openpyxl import Workbook, load_workbook
@@ -687,6 +689,8 @@ SHEET_TABLE_NAMES = {
     AppConfig.SHEET_COMPLETED_JOBS: "completed_jobs",
     AppConfig.SHEET_COMPLETED_JOB_LINES: "completed_job_lines",
 }
+
+TABLE_SHEET_NAMES = {table_name: sheet_name for sheet_name, table_name in SHEET_TABLE_NAMES.items()}
 
 HEADER_COLUMN_OVERRIDES = {
     "WorkOrderID": "workorder_id",
@@ -894,7 +898,24 @@ class ExcelRepository:
         if wb is None:
             return
 
-        wb.save(workbook_path)
+        target_path = Path(workbook_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{target_path.stem}.",
+            suffix=target_path.suffix or ".xlsx",
+            dir=str(target_path.parent),
+        )
+        os.close(fd)
+        temp_path = Path(temp_name)
+        try:
+            wb.save(temp_path)
+            os.replace(temp_path, target_path)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
         self._dirty = False
         self._pending_save = False
 
@@ -1345,7 +1366,31 @@ class PostgresRepository:
         self.ensure_ready()
         if self._batch_conn is not None:
             return self._batch_conn, False
+        pool = self._get_pool()
+        if pool is not None:
+            return pool.getconn(), True
         return connect_postgres(), True
+
+    _pool = None
+
+    @classmethod
+    def _get_pool(cls):
+        pool_size = int(os.getenv("ERP_PG_POOL_SIZE", "0") or "0")
+        if pool_size <= 0:
+            return None
+        if cls._pool is None:
+            try:
+                pool_module = import_module("psycopg_pool")
+            except ImportError:
+                return None
+            settings = get_database_settings()
+            cls._pool = pool_module.ConnectionPool(
+                kwargs=settings,
+                min_size=1,
+                max_size=pool_size,
+                open=True,
+            )
+        return cls._pool
 
     def _finish_connection(self, conn, owns_connection: bool, success: bool) -> None:
         if not owns_connection:
@@ -1356,7 +1401,11 @@ class PostgresRepository:
             else:
                 conn.rollback()
         finally:
-            conn.close()
+            pool = self._get_pool()
+            if pool is not None:
+                pool.putconn(conn)
+            else:
+                conn.close()
 
     @contextmanager
     def batch_update(self):
@@ -1803,6 +1852,9 @@ class ApiRepository:
         self.base_url = os.getenv("ERP_API_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
         self.api_prefix = os.getenv("ERP_API_PREFIX", "").strip()
         self._sheet_cache: Dict[str, List[Dict[str, Any]]] = {}
+        self._batch_depth = 0
+        self._retry_count = max(0, int(os.getenv("ERP_API_RETRIES", "2") or "2"))
+        self._retry_delay_seconds = max(0.1, float(os.getenv("ERP_API_RETRY_DELAY_SECONDS", "0.4") or "0.4"))
 
     @property
     def connection_label(self) -> str:
@@ -1842,16 +1894,29 @@ class ApiRepository:
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             request_headers["Content-Type"] = "application/json"
-        request = Request(self._api_url(path, query), data=data, headers=request_headers, method=method)
-        try:
-            with urlopen(request, timeout=timeout) as response:
-                raw = response.read()
-                response_headers = response.headers
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace").strip()
-            if detail:
-                raise RuntimeError(f"{method} {self._api_url(path, query)} failed: HTTP {exc.code} {detail}") from exc
-            raise RuntimeError(f"{method} {self._api_url(path, query)} failed: HTTP {exc.code}") from exc
+        url = self._api_url(path, query)
+        attempts = self._retry_count + 1
+        for attempt in range(attempts):
+            request = Request(url, data=data, headers=request_headers, method=method)
+            try:
+                with urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+                    response_headers = response.headers
+                break
+            except HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+                should_retry = exc.code == 429 or 500 <= exc.code < 600
+                if should_retry and attempt + 1 < attempts:
+                    time.sleep(self._retry_delay_seconds * (2 ** attempt))
+                    continue
+                if detail:
+                    raise RuntimeError(f"{method} {url} failed: HTTP {exc.code} {detail}") from exc
+                raise RuntimeError(f"{method} {url} failed: HTTP {exc.code}") from exc
+            except (TimeoutError, URLError, OSError) as exc:
+                if attempt + 1 < attempts:
+                    time.sleep(self._retry_delay_seconds * (2 ** attempt))
+                    continue
+                raise RuntimeError(f"{method} {url} failed: {exc}") from exc
         if not raw:
             return None, response_headers
         return json.loads(raw.decode("utf-8")), response_headers
@@ -1911,7 +1976,21 @@ class ApiRepository:
     def _encode_filter_value(self, value: Any) -> str:
         if value is None or value == "":
             return "is.null"
-        return f"eq.{value}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return f"eq.{value}"
+        text = str(value)
+        if any(ch in text for ch in ',.:"(){}[]\\') or text != text.strip():
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            return f'eq."{escaped}"'
+        return f"eq.{text}"
+
+    def _encode_in_values(self, values: Sequence[Any]) -> str:
+        encoded_values = []
+        for value in values:
+            text = str(value)
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            encoded_values.append(f'"{escaped}"')
+        return f"in.({','.join(encoded_values)})"
 
     def _map_row_to_payload(self, sheet_name: str, row_dict: Dict[str, Any]) -> Dict[str, Any]:
         headers = self.get_sheet_headers(sheet_name)
@@ -1953,6 +2032,20 @@ class ApiRepository:
 
     def reload_cache(self) -> None:
         self.invalidate_sheet_cache()
+
+    def reload_sheets(self, sheet_names: Sequence[str]) -> None:
+        for sheet_name in sheet_names:
+            self.invalidate_sheet_cache(sheet_name)
+
+    def sheet_names_for_changes(self, changes: Sequence[Dict[str, Any]]) -> List[str]:
+        sheet_names = []
+        seen = set()
+        for change in changes:
+            sheet_name = TABLE_SHEET_NAMES.get(norm_text(change.get("table_name")))
+            if sheet_name and sheet_name not in seen:
+                seen.add(sheet_name)
+                sheet_names.append(sheet_name)
+        return sheet_names
 
     def prefetch_all(self) -> None:
         for sheet_name in AppConfig.ALL_SHEETS:
@@ -2007,10 +2100,13 @@ class ApiRepository:
     @contextmanager
     def batch_update(self):
         self.ensure_ready()
+        self._batch_depth += 1
         try:
             yield
         finally:
-            self.invalidate_sheet_cache()
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                self.invalidate_sheet_cache()
 
     def get_sheet_headers(self, sheet_name: str) -> List[str]:
         headers = AppConfig.SHEET_HEADERS.get(sheet_name)
@@ -2089,6 +2185,20 @@ class ApiRepository:
         self._request_json("POST", f"/{table_name}", payload=payload, headers={"Prefer": "return=minimal"})
         self.invalidate_sheet_cache(sheet_name)
 
+    def append_dicts(self, sheet_name: str, rows: Sequence[Dict[str, Any]]) -> None:
+        if not rows:
+            return
+        table_name = self.get_table_name(sheet_name)
+        payload = [self._map_row_to_payload(sheet_name, row) for row in rows]
+        for start in range(0, len(payload), 500):
+            self._request_json(
+                "POST",
+                f"/{table_name}",
+                payload=payload[start:start + 500],
+                headers={"Prefer": "return=minimal"},
+            )
+        self.invalidate_sheet_cache(sheet_name)
+
     def update_row_by_key(self, sheet_name: str, key_col_idx: int, key_value: Any, updates: Dict[int, Any]) -> bool:
         headers = self.get_sheet_headers(sheet_name)
         payload = {headers[idx]: value for idx, value in updates.items() if idx < len(headers)}
@@ -2120,7 +2230,7 @@ class ApiRepository:
         key_name = headers[key_col_idx]
         row[key_name] = key_value
         status = self.upsert_dict(sheet_name, key_name, row)
-        return status in {"updated", "inserted"}
+        return status in {"updated", "inserted", "upserted"}
 
     def upsert_row(self, sheet_name: str, key_col_idx: int, key_value: Any, full_row: Sequence[Any]) -> str:
         headers = self.get_sheet_headers(sheet_name)
@@ -2130,8 +2240,6 @@ class ApiRepository:
         return self.upsert_dict(sheet_name, key_name, row)
 
     def upsert_dict(self, sheet_name: str, key_name: str, row_dict: Dict[str, Any]) -> str:
-        key_value = row_dict.get(key_name)
-        existed = self.find_row_by_key_name(sheet_name, key_name, key_value) is not None
         self._request_json(
             "POST",
             f"/{self.get_table_name(sheet_name)}",
@@ -2142,7 +2250,7 @@ class ApiRepository:
             },
         )
         self.invalidate_sheet_cache(sheet_name)
-        return "updated" if existed else "inserted"
+        return "upserted"
 
     def delete_row_by_key(self, sheet_name: str, key_col_idx: int, key_value: Any) -> bool:
         key_name = self.get_sheet_headers(sheet_name)[key_col_idx]
@@ -2163,11 +2271,21 @@ class ApiRepository:
         if not rows:
             return 0
         key_header, _ = self.get_primary_key(sheet_name)
-        deleted = 0
-        for row in rows:
-            if self.delete_row_by_key_name(sheet_name, key_header, row.get(key_header)):
-                deleted += 1
-        return deleted
+        table_name = self.get_table_name(sheet_name)
+        key_column = header_to_column_name(key_header)
+        key_values = [row.get(key_header) for row in rows if row.get(key_header) not in (None, "")]
+        for start in range(0, len(key_values), 100):
+            chunk = key_values[start:start + 100]
+            if not chunk:
+                continue
+            self._request_json(
+                "DELETE",
+                f"/{table_name}",
+                query={key_column: self._encode_in_values(chunk)},
+                headers={"Prefer": "return=minimal"},
+            )
+        self.invalidate_sheet_cache(sheet_name)
+        return len(key_values)
 
     def clear_sheet_data(self, sheet_name: str) -> None:
         self._request_json(
@@ -2180,10 +2298,12 @@ class ApiRepository:
 
     def rewrite_sheet_data(self, sheet_name: str, rows: List[Sequence[Any]]) -> None:
         headers = self.get_sheet_headers(sheet_name)
-        payload = [{header: value for header, value in zip(headers, list(row)[:len(headers)])} for row in rows]
+        payload = [
+            {header: value for header, value in zip(headers, list(row)[:len(headers)])}
+            for row in rows
+        ]
         self.clear_sheet_data(sheet_name)
-        for row in payload:
-            self.append_dict(sheet_name, row)
+        self.append_dicts(sheet_name, payload)
 
     def reorder_rows_by_field(
         self,
@@ -2194,16 +2314,24 @@ class ApiRepository:
         ordered_key_field: str,
         ordered_key_values: List[Any],
     ) -> None:
+        table_name = self.get_table_name(sheet_name)
+        filter_column = header_to_column_name(filter_key)
+        ordered_key_column = header_to_column_name(ordered_key_field)
+        payload = self._map_row_to_payload(sheet_name, {order_field: None})
+        order_column = next(iter(payload))
         with self.batch_update():
             for order, ordered_key in enumerate(ordered_key_values, start=1):
-                rows = self.filter_dicts(
-                    sheet_name,
-                    lambda r: norm_text(r.get(filter_key)) == norm_text(filter_value)
-                    and norm_text(r.get(ordered_key_field)) == norm_text(ordered_key),
+                self._request_json(
+                    "PATCH",
+                    f"/{table_name}",
+                    payload={order_column: order},
+                    query={
+                        filter_column: self._encode_filter_value(filter_value),
+                        ordered_key_column: self._encode_filter_value(ordered_key),
+                    },
+                    headers={"Prefer": "return=minimal"},
                 )
-                key_header, _ = self.get_primary_key(sheet_name)
-                for row in rows:
-                    self.update_row_by_key_name(sheet_name, key_header, row.get(key_header), {order_field: order})
+        self.invalidate_sheet_cache(sheet_name)
 
     def get_rows_by_owner(self, sheet_name: str, owner_type: str, owner_code: str) -> List[Dict[str, Any]]:
         return self.filter_dicts(

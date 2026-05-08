@@ -359,10 +359,25 @@ class ERPDesktopApp:
         if latest <= self._last_seen_change_id:
             self.root.after(0, lambda: self.set_status("No newer database changes found."))
             return False
-        self.repo.reload_cache()
-        getattr(self.repo, "prefetch_all", lambda: None)()
+        self._reload_changed_online_sheets()
         self.root.after(0, lambda latest=latest: self._finish_data_refresh(latest, "Data refreshed from the latest database changes."))
         return True
+
+    def _reload_changed_online_sheets(self) -> None:
+        try:
+            changes = getattr(self.repo, "list_changes_since", lambda _id: [])(self._last_seen_change_id)
+            sheet_names = getattr(self.repo, "sheet_names_for_changes", lambda _changes: [])(changes)
+        except Exception as exc:
+            log_exception("Changed sheet lookup failed", exc)
+            sheet_names = []
+        if sheet_names:
+            reload_sheets = getattr(self.repo, "reload_sheets", None)
+            if reload_sheets is not None:
+                reload_sheets(sheet_names)
+            else:
+                self.repo.reload_cache()
+        else:
+            self.repo.reload_cache()
 
     def _finish_data_refresh(self, latest: int, message: str):
         self.refresh_all_pages()
@@ -384,7 +399,7 @@ class ERPDesktopApp:
             return False
         if latest <= self._last_seen_change_id:
             return False
-        self.repo.reload_cache()
+        self._reload_changed_online_sheets()
         self._last_seen_change_id = latest
         return True
 
@@ -399,7 +414,6 @@ class ERPDesktopApp:
     def _refresh_data_worker(self):
         try:
             self.repo.reload_cache()
-            getattr(self.repo, "prefetch_all", lambda: None)()
             latest = getattr(self.repo, "get_latest_change_id", lambda: self._last_seen_change_id)()
             self.root.after(0, lambda latest=latest: self._finish_data_refresh(latest, "Data refreshed."))
         except Exception as exc:
@@ -717,6 +731,7 @@ class ERPDesktopApp:
         if self._save_job:
             self.root.after_cancel(self._save_job)
             self._save_job = None
+        self.flush_save()
         self.root.destroy()
 
 
