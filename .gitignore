@@ -12,6 +12,8 @@ __pycache__/
 build/
 dist/
 installer/
+node_modules/
+next_app/frontend/dist/
 
 # macOS
 .DS_Store
