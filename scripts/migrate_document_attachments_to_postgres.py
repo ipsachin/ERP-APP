@@ -28,6 +28,7 @@ def main() -> int:
     uploaded = 0
     skipped_missing = 0
     skipped_existing = 0
+    skipped_db_uri_missing_blob = 0
 
     for sheet_name, id_field in DOC_SHEETS:
         rows = repo.list_dicts(sheet_name)
@@ -43,7 +44,8 @@ def main() -> int:
 
             src = Path(file_path)
             if file_path.startswith("db://"):
-                skipped_existing += 1
+                skipped_db_uri_missing_blob += 1
+                print(f"Database URI has no blob, skipped: {sheet_name} {record_id} -> {file_path}")
                 continue
             if not src.exists():
                 skipped_missing += 1
@@ -65,7 +67,8 @@ def main() -> int:
 
     print("\nAttachment migration complete.")
     print(f"Uploaded: {uploaded}")
-    print(f"Skipped existing: {skipped_existing}")
+    print(f"Skipped existing blobs: {skipped_existing}")
+    print(f"Skipped database URIs without blobs: {skipped_db_uri_missing_blob}")
     print(f"Skipped missing: {skipped_missing}")
     return 0
 
